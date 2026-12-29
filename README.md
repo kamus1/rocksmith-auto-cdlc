@@ -94,6 +94,10 @@ It opens at http://127.0.0.1:8000 and runs only on your computer.
 
 The **My songs** tab keeps everything you have generated, so you can open its report or copy it to the game again.
 
+<div align="center">
+<img src="docs/img/my-songs.webp" alt="Four generated songs in the My songs tab" width="600">
+</div>
+
 ### Command line
 
 ```
