@@ -149,8 +149,8 @@ input[type=file]::file-selector-button { font: inherit; font-size: 13px; height:
 
 #result:not(:empty) { margin-top: 16px; }
 .banner { border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; display: grid; gap: 6px; }
-.banner.ok { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); background: var(--ok-bg); }
-.banner.err { border-color: color-mix(in srgb, var(--err) 45%, var(--border)); background: var(--err-bg); }
+.banner.ok { display: grid; align-items: stretch; gap: 6px; border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); background: var(--ok-bg); }
+.banner.err { display: grid; align-items: stretch; gap: 6px; border-color: color-mix(in srgb, var(--err) 45%, var(--border)); background: var(--err-bg); }
 .banner strong { font-weight: 600; }
 .warnings { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
 .warnings li { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; padding: 8px 10px; border-radius: var(--radius-sm);
@@ -180,8 +180,8 @@ pre, .terminal { background: #000; color: #d4d4d4; border: 1px solid var(--borde
   border: 1px solid var(--border); color: var(--muted); font-variant-numeric: tabular-nums; }
 .badge.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); background: var(--warn-bg); cursor: help; }
 .badge .dot { width: 6px; height: 6px; box-shadow: none; }
-.song-actions { display: flex; gap: 8px; margin-top: auto; padding-top: 6px; }
-.song-actions .btn { flex: 1; }
+.song-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 6px; }
+.song-actions .btn { flex: 1 1 auto; white-space: nowrap; }
 .empty { border: 1px dashed var(--border-strong); border-radius: var(--radius); padding: 48px 24px; text-align: center; color: var(--muted); }
 
 /* Settings */
