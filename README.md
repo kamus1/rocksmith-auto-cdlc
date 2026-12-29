@@ -1,20 +1,43 @@
-![Developed with an AI assistant](https://img.shields.io/badge/developed%20with-AI%20assistant-8A2BE2)
+<div align="center">
 
 # rocksmith-auto-cdlc
 
-Turns a song's audio and a Guitar Pro tab into a Rocksmith 2014 CDLC (`.psarc`) and copies it to the game. The tab is aligned to the recording automatically.
+**Turns a song's audio and a Guitar Pro tab into a Rocksmith 2014 CDLC (`.psarc`), synced automatically.**
 
-## Requirements
+![Developed with an AI assistant](https://img.shields.io/badge/developed%20with-AI%20assistant-8A2BE2)
+![Windows and Linux](https://img.shields.io/badge/Windows%20%C2%B7%20Linux-0078D6)
+[![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-- Windows
-- Rocksmith 2014 Remastered with CDLC enabled
-- Python 3.12 (`winget install Python.Python.3.12`)
-- .NET 10 SDK (`winget install Microsoft.DotNet.SDK.10`)
-- ffmpeg (`winget install Gyan.FFmpeg`)
-- No Wwise: the `.wem` audio is made by [wem-encoder](https://github.com/kamus1/wem-encoder) (submodule in `external/`).
-  - On Windows its `encode.exe` is downloaded from the wem-encoder release the first time (checked by sha256).
+<img src="docs/img/demo.gif" alt="Choosing a tab and an audio file, checking the tracks, generating the song and seeing it in My songs" width="900">
+
+*From two files to a song in the game in about a minute and a half. The wait is sped up here.*
+
+</div>
+
+## What it does
+
+- **Syncs the tab to the recording**, bar by bar, following its tempo changes.
+- **Makes Lead, Rhythm and Bass**, with dynamic difficulty. It picks the tracks and you can change them.
+- **Picks the tones** from the CDLC you already have installed, and follows the sound changes in the tab.
+- **Fills in the album, year and cover** if they are missing.
+- **Copies the song to the game**, with a report of the bars worth checking.
+- **Does not need Wwise.** The `.wem` audio is made by [wem-encoder](https://github.com/kamus1/wem-encoder), which other projects can use too.
+
+## What you need
+
+| | |
+|---|---|
+| **The song** | Its audio (mp3, wav, flac, ogg, m4a) and a Guitar Pro tab (`.gp`, `.gpx`, `.gp3`–`.gp5`) of that same version |
+| **The game** | Rocksmith 2014 Remastered with CDLC enabled |
+| **Python 3.12** | `winget install Python.Python.3.12` |
+| **.NET 10 SDK** | `winget install Microsoft.DotNet.SDK.10` |
+| **ffmpeg** | `winget install Gyan.FFmpeg` |
+
+The `winget` commands are for Windows. On Linux, install them with your package manager.
 
 ## Install
+
+**Windows**
 
 ```
 git clone https://github.com/kamus1/rocksmith-auto-cdlc
@@ -22,17 +45,60 @@ cd rocksmith-auto-cdlc
 .\setup
 ```
 
-`setup` lists anything still missing. Run `.\cdlc check` to check again.
+`setup` lists anything still missing. Run `.\cdlc check` to check again. The first song downloads the audio encoder (`encode.exe`) from the wem-encoder release and checks its sha256.
+
+**Linux**
+
+It also needs a C compiler and `make`, to build the audio encoder the first time.
+
+```
+git clone --recurse-submodules https://github.com/kamus1/rocksmith-auto-cdlc
+cd rocksmith-auto-cdlc
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+dotnet build src/RsBuild -c Release
+.venv/bin/python -m cdlc check
+```
+
+On Linux, type `.venv/bin/python -m cdlc` where this page says `.\cdlc`.
+
+Settings, in the web app, shows whether everything is ready:
+
+<div align="center">
+<img src="docs/img/env.png" alt="The Environment list in Settings, with every tool found" width="700">
+</div>
 
 ## Use
-
-Web app (http://127.0.0.1:8000):
 
 ```
 .\cdlc web
 ```
 
-Command line:
+It opens at http://127.0.0.1:8000 and runs only on your computer.
+
+**1. Choose the tab and the audio.** The tracks for Lead, Rhythm and Bass are picked for you. Change them if you want.
+
+<div align="center">
+<img src="docs/img/tracks.png" alt="The tracks of a Master of Puppets tab, with the ones chosen for Lead, Rhythm and Bass" width="850">
+</div>
+
+**2. Press Generate.** The sync takes most of the time. On my PC, a 4-minute song took a minute and a half and an 8-minute one took under four minutes.
+
+**3. Read the report.** It says which tracks and tones were used and which bars may be off.
+
+<div align="center">
+<img src="docs/img/report.png" alt="The report of Master of Puppets, with its tone changes and the bars that may be off" width="700">
+</div>
+
+**4. Play it.** Go back to the game's title screen to load the new song.
+
+*My songs* keeps what you have generated, with its report and whether it is in the game:
+
+<div align="center">
+<img src="docs/img/my-songs.webp" alt="Four generated songs in the My songs page" width="600">
+</div>
+
+### Command line
 
 ```
 .\cdlc build --audio song.mp3 --tab song.gp
@@ -40,7 +106,7 @@ Command line:
 .\cdlc tones                     # build a tone library from your installed CDLC
 ```
 
-Then go back to the game's title screen to load the new song.
+### Special tabs
 
 **Guitar Pro 8 tabs with an audio track and sync points:**
 - With `--audio` left out, the tab's own audio is used.
@@ -69,11 +135,26 @@ Without this library a default tone is used. To pick one yourself: `--tone disto
 - Guitar and bass (no vocals). No tuning changes within a track.
 - A 5- or 6-string bass is played on 4 strings: notes on the extra strings move to the nearest kept one when the fret allows it.
 
+## How it works
+
+```mermaid
+flowchart LR
+    T[Guitar Pro tab] --> S[Sync<br/>bar by bar]
+    A[Song audio] --> S
+    S --> R[Lead, Rhythm, Bass]
+    C[Your installed CDLC] -. tones .-> R
+    R --> P[.psarc]
+    A --> W[wem-encoder] --> P
+    P --> G[Rocksmith 2014]
+```
+
+The sync compares the notes and drums of the tab with the recording. Details and measurements: [docs/ALIGNMENT.md](docs/ALIGNMENT.md).
+
 ## Notes
 
 - Use audio you own.
 - Not affiliated with Ubisoft.
-- How the alignment works: [docs/ALIGNMENT.md](docs/ALIGNMENT.md). Background research: [docs/RESEARCH.md](docs/RESEARCH.md). Similar projects and how they differ: [docs/RESEARCH.md § 4](docs/RESEARCH.md#4-related-projects).
+- Background research: [docs/RESEARCH.md](docs/RESEARCH.md). Similar projects and how they differ: [docs/RESEARCH.md § 4](docs/RESEARCH.md#4-related-projects).
 
 ## Credits
 
