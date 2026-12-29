@@ -92,11 +92,7 @@ It opens at http://127.0.0.1:8000 and runs only on your computer.
 
 **4. Play it.** Go back to the game's title screen to load the new song.
 
-*My songs* keeps what you have generated, with its report and whether it is in the game:
-
-<div align="center">
-<img src="docs/img/my-songs.webp" alt="Four generated songs in the My songs page" width="600">
-</div>
+The **My songs** tab keeps everything you have generated, so you can open its report or copy it to the game again.
 
 ### Command line
 
