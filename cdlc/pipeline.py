@@ -105,7 +105,7 @@ def environment_checks() -> list[tuple[str, str | None, str, bool]]:
     tones = tone_count()
     return [
         ("encoder", builtin_encoder(),
-         ".wem encoder (wem-encoder): on Linux it is built automatically (needs a C compiler, make and libogg); "
+         ".wem encoder (wem-encoder): on Linux it is built automatically (needs a C compiler and make); "
          "on Windows encode.exe is downloaded from the wem-encoder release.", True),
         ("ffmpeg", ffmpeg, "winget install Gyan.FFmpeg", True),
         ("dotnet", dotnet, ".NET 10 SDK: winget install Microsoft.DotNet.SDK.10", True),
@@ -577,7 +577,7 @@ def build_song(opts: BuildOptions, on_step: Callable[[int, str], None] = lambda 
     if WINGET_LINKS.is_dir() and str(WINGET_LINKS) not in os.environ["PATH"]:
         os.environ["PATH"] = os.environ["PATH"] + os.pathsep + str(WINGET_LINKS)
     if builtin_encoder() is None:
-        raise PipelineError("The .wem encoder cannot be built: it needs a C compiler, make and libogg "
+        raise PipelineError("The .wem encoder cannot be built: it needs a C compiler and make "
                             "(see external/wem-encoder/README.md).")
 
     tab = Path(opts.tab).resolve()
