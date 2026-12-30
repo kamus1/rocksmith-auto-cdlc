@@ -23,6 +23,12 @@ const loadPython = async () => {
   return python;
 };
 
+const download = async path => {
+  const response = await fetch(new URL(path, import.meta.url));
+  if (!response.ok) throw new Error(`Could not download ${path} (${response.status}). Reload the page.`);
+  return response.arrayBuffer();
+};
+
 /** Asks the page to decode an audio file: workers have no decodeAudioData. */
 const decodeInPage = (data, pad) => new Promise((resolve, reject) => {
   const { port1, port2 } = new MessageChannel();
@@ -31,7 +37,7 @@ const decodeInPage = (data, pad) => new Promise((resolve, reject) => {
 });
 
 /** What browser.py asks for, with paths of the shared file system. */
-const hostFunctions = ({ Host, fs }) => ({
+const hostFunctions = ({ Host, fs }, encoderUrl) => ({
   async decode(src, dst, pad) {
     fs.writeFile(dst, await decodeInPage(fs.readFile(src).slice(), pad));
   },
@@ -41,7 +47,7 @@ const hostFunctions = ({ Host, fs }) => ({
   },
   async encode(wav, ogg) {
     const errors = [];
-    const encoder = await createEncoder({ printErr: line => errors.push(line) });
+    const encoder = await createEncoder({ locateFile: () => encoderUrl, printErr: line => errors.push(line) });
     encoder.FS.writeFile("/in.wav", fs.readFile(wav));
     if (encoder.callMain(["/in.wav", "/out.ogg"]) !== 0) throw new Error(errors.join("\n") || "The .wem encoder failed");
     fs.writeFile(ogg, encoder.FS.readFile("/out.ogg"));
@@ -87,8 +93,9 @@ function mountFile(fs, path, file) {
 
 async function load() {
   if (!("Suspending" in WebAssembly)) throw new Error("This browser cannot make songs: it has no JSPI (WebAssembly.Suspending). Use a recent Chrome, Edge or Firefox.");
-  const [rsbuild, python, source] = await Promise.all([
-    loadRsBuild(), loadPython(), fetch("./cdlc.zip").then(r => r.arrayBuffer())]);
+  // The encoder too, although it is the last one used: a song must not fail at the end because the connection is gone
+  const [rsbuild, python, source, encoder] = await Promise.all([
+    loadRsBuild(), loadPython(), download("./cdlc.zip"), download("./encoder/encode.wasm")]);
   const { fs } = rsbuild;
   for (const folder of ["uploads", "dlc", "build"]) fs.mkdirTree(`${ROOT}/${folder}`);
   python.FS.mkdirTree(ROOT);
@@ -96,7 +103,7 @@ async function load() {
   python.unpackArchive(source, "zip", { extractDir: ROOT });
   python.runPython(`import sys; sys.path[:0] = ["${ROOT}", "${ROOT}/py"]`);
   const browser = python.pyimport("browser");
-  browser.install(hostFunctions(rsbuild));
+  browser.install(hostFunctions(rsbuild, URL.createObjectURL(new Blob([encoder], { type: "application/wasm" }))));
 
   const upload = async file => {
     if (!file) return undefined;
