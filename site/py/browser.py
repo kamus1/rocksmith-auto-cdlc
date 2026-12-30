@@ -14,9 +14,8 @@ from pathlib import Path
 import numpy as np
 from pyodide.ffi import JsException, run_sync, to_js
 
-import librosa
 import librosa.feature
-import librosa.util.utils
+import lowmem
 from cdlc import audio, pipeline
 from cdlc.pipeline import PipelineError
 
@@ -25,21 +24,6 @@ import wem  # noqa: E402
 
 host = None                 # the functions of worker.mjs
 COVER_SIZES = (64, 128, 256)
-
-
-def frame(x, *, frame_length, hop_length, axis=-1, writeable=False, subok=False):
-    """librosa.util.frame without its intermediate view of every frame: numpy rejects views over 2 GB in 32 bits."""
-    x = np.array(x, copy=False, subok=subok)
-    if x.shape[axis] < frame_length:
-        raise librosa.ParameterError(f"Input is too short (n={x.shape[axis]:d}) for frame_length={frame_length:d}")
-    if hop_length < 1:
-        raise librosa.ParameterError(f"Invalid hop_length: {hop_length:d}")
-    shape, strides = list(x.shape), list(x.strides)
-    shape[axis] = 1 + (x.shape[axis] - frame_length) // hop_length
-    strides[axis] *= hop_length
-    view = np.lib.stride_tricks.as_strided(x, shape=(*shape, frame_length), strides=(*strides, x.strides[axis]),
-                                           subok=subok, writeable=writeable)
-    return np.moveaxis(view, -1, axis - 1 if axis < 0 else axis + 1)
 
 
 def cached(function):
@@ -115,7 +99,7 @@ def urlopen(url: str, timeout: float = 30):
 def install(functions) -> None:
     global host
     host = functions
-    librosa.util.frame = librosa.util.utils.frame = frame
+    lowmem.install()
     librosa.feature.chroma_cqt = cached(librosa.feature.chroma_cqt)
     audio.to_wav = to_wav
     pipeline.rsbuild = rsbuild
