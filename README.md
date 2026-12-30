@@ -110,7 +110,7 @@ The **My songs** tab keeps everything you have generated, so you can open its re
 
 ### Combo arrangement
 
-For playing alone without stopping when the lead guitar does. Turn on **Add a Combo arrangement** in the web app, or use `--combo`. The song then has one more arrangement, next to Lead, Rhythm and Bass:
+For playing alone without stopping when the lead guitar does. Turn on **Add a Combo arrangement** in the web app, or use `--combo`. The song then has one more arrangement, next to Lead, Rhythm and Bass. The game does not call it Combo: look for the alternate lead in the song's other arrangements.
 
 | In the song | What the Combo has you play |
 |---|---|
