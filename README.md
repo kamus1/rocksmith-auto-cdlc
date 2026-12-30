@@ -143,7 +143,9 @@ The game folder defaults to Steam's `Rocksmith2014/dlc`. Change it in the web ap
 
 ## In the browser
 
-There is a second way to use it: the same tool as a web page, with nothing to install. The browser does all the work, so your files never leave your computer: only the artist and title go to iTunes, if you let it look up the album and cover. It makes the same song as the local version.
+**[Open it: rocksmith-auto-cdlc.kamus.workers.dev](https://rocksmith-auto-cdlc.kamus.workers.dev)**
+
+It is a second way to use the tool: the same one as a web page, with nothing to install. The browser does all the work, so your files never leave your computer: only the artist and title go to iTunes, if you let it look up the album and cover. It makes the same song as the local version.
 
 | | |
 |---|---|
@@ -165,7 +167,7 @@ sh site/build.sh
 python3 -m http.server 8123 --bind 127.0.0.1 -d build/site
 ```
 
-It opens at http://localhost:8123. `build/site` is only files, so any static hosting can serve it.
+It opens at http://localhost:8123. `build/site` is only files, so any static hosting can serve it. [A workflow](.github/workflows/site.yml) publishes `main` on Cloudflare.
 
 ## Tones
 

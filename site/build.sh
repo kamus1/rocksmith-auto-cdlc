@@ -54,7 +54,7 @@ if [ "$1" != "--page" ]; then
 fi
 
 rm -rf "$OUT" && mkdir -p "$OUT/encoder" "$OUT/rsbuild"
-cp "$ROOT"/site/*.mjs "$ROOT"/cdlc/web/static/app.js "$ROOT"/cdlc/web/static/style.css "$OUT/"
+cp "$ROOT"/site/*.mjs "$ROOT"/site/_headers "$ROOT"/cdlc/web/static/app.js "$ROOT"/cdlc/web/static/style.css "$OUT/"
 # The interface is the local one, with main.mjs to put the browser behind it
 sed -e 's|/static/style.css|./style.css|' -e 's|<script src="/static/app.js"></script>|<script type="module" src="./main.mjs"></script>|' \
     "$ROOT/cdlc/web/static/index.html" > "$OUT/index.html"
