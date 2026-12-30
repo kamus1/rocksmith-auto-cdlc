@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>rocksmith-auto-cdlc</title>
+<!-- Bare page to try the browser version; the real interface comes later -->
+<form>
+  <p><label>Tab (Guitar Pro) <input type="file" name="tab" required></label>
+  <p><label>Audio <input type="file" name="audio" accept="audio/*"></label>
+  <p><label>Artist <input name="artist"></label> <label>Title <input name="title"></label>
+  <p><label><input type="checkbox" name="combo"> Combo arrangement</label>
+  <p><button>Make the song</button>
+</form>
+<pre></pre>
+<script type="module">
+import { makeSong } from "./song.mjs";
+const form = document.querySelector("form"), log = document.querySelector("pre");
+const show = line => { log.textContent += line + "\n"; };
+form.onsubmit = async event => {
+  event.preventDefault();
+  const button = form.querySelector("button"), fields = new FormData(form);
+  button.disabled = true;
+  log.textContent = "";
+  show("Loading…");
+  const options = { combo: fields.has("combo") };
+  for (const name of ["artist", "title"]) if (fields.get(name)) options[name] = fields.get(name);
+  try {
+    const audio = fields.get("audio");
+    const song = await makeSong({ tab: fields.get("tab"), audio: audio.size ? audio : null, options,
+      onEvent: ({ type, text, step }) => show(type === "step" ? `[${step}/5] ${text}` : "      " + text) }).song;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([song.data]));
+    link.download = link.textContent = song.name;
+    log.append(link, "\n");
+    link.click();
+  } catch (e) {
+    show(`Error: ${e.message}\n${e.detail ?? ""}`);
+  } finally {
+    button.disabled = false;
+  }
+};
+</script>
