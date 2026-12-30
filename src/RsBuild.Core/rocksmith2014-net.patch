@@ -1,0 +1,262 @@
+diff --git a/src/Rocksmith2014.Common/ManagedCrypto.fs b/src/Rocksmith2014.Common/ManagedCrypto.fs
+new file mode 100644
+index 0000000..276a72c
+--- /dev/null
++++ b/src/Rocksmith2014.Common/ManagedCrypto.fs
+@@ -0,0 +1,150 @@
++/// AES-256 (encryption of single blocks, all that CFB and CTR need) and MD5 in plain F#.
++/// Used only in the browser, where System.Security.Cryptography has neither.
++module Rocksmith2014.Common.ManagedCrypto
++
++open System
++open System.Buffers.Binary
++open System.Numerics
++
++let private sbox =
++    let s = Array.zeroCreate<byte> 256
++    let rotl (x: byte) n = (x <<< n) ||| (x >>> (8 - n))
++    let mutable p = 1uy
++    let mutable q = 1uy
++    let mutable go = true
++
++    while go do
++        p <- p ^^^ (p <<< 1) ^^^ (if p &&& 0x80uy <> 0uy then 0x1Buy else 0uy)
++        q <- q ^^^ (q <<< 1)
++        q <- q ^^^ (q <<< 2)
++        q <- q ^^^ (q <<< 4)
++        if q &&& 0x80uy <> 0uy then q <- q ^^^ 0x09uy
++        s[int p] <- q ^^^ rotl q 1 ^^^ rotl q 2 ^^^ rotl q 3 ^^^ rotl q 4 ^^^ 0x63uy
++        go <- p <> 1uy
++
++    s[0] <- 0x63uy
++    s
++
++/// SubBytes and MixColumns of one byte; the other three columns are rotations of it.
++let private table =
++    sbox
++    |> Array.map (fun s ->
++        let s2 = (s <<< 1) ^^^ (if s &&& 0x80uy <> 0uy then 0x1Buy else 0uy)
++        (uint32 s2 <<< 24) ||| (uint32 s <<< 16) ||| (uint32 s <<< 8) ||| uint32 (s2 ^^^ s))
++
++let private subWord (w: uint32) =
++    (uint32 sbox[int (w >>> 24)] <<< 24)
++    ||| (uint32 sbox[int (w >>> 16) &&& 0xFF] <<< 16)
++    ||| (uint32 sbox[int (w >>> 8) &&& 0xFF] <<< 8)
++    ||| uint32 sbox[int w &&& 0xFF]
++
++type Aes256(key: byte[]) =
++    let rounds = 14
++
++    let w =
++        if key.Length <> 32 then invalidArg (nameof key) "The key must have 32 bytes."
++        let w = Array.zeroCreate<uint32> (4 * (rounds + 1))
++        for i = 0 to 7 do
++            w[i] <- BinaryPrimitives.ReadUInt32BigEndian(ReadOnlySpan(key, i * 4, 4))
++        let mutable rcon = 1u
++        for i = 8 to w.Length - 1 do
++            let t = w[i - 1]
++            let t =
++                if i % 8 = 0 then
++                    let r = subWord (BitOperations.RotateLeft(t, 8)) ^^^ (rcon <<< 24)
++                    rcon <- rcon <<< 1
++                    r
++                elif i % 8 = 4 then subWord t
++                else t
++            w[i] <- w[i - 8] ^^^ t
++        w
++
++    /// Encrypts the first 16 bytes of input into output (they can be the same array).
++    member _.EncryptBlock(input: byte[], output: byte[]) =
++        let read i = BinaryPrimitives.ReadUInt32BigEndian(ReadOnlySpan(input, i * 4, 4)) ^^^ w[i]
++        let mutable a = read 0
++        let mutable b = read 1
++        let mutable c = read 2
++        let mutable d = read 3
++
++        for r = 1 to rounds - 1 do
++            let k = r * 4
++            let mix (p: uint32) (q: uint32) (s: uint32) (t: uint32) =
++                table[int (p >>> 24)]
++                ^^^ BitOperations.RotateRight(table[int (q >>> 16) &&& 0xFF], 8)
++                ^^^ BitOperations.RotateRight(table[int (s >>> 8) &&& 0xFF], 16)
++                ^^^ BitOperations.RotateRight(table[int t &&& 0xFF], 24)
++            let a' = mix a b c d ^^^ w[k]
++            let b' = mix b c d a ^^^ w[k + 1]
++            let c' = mix c d a b ^^^ w[k + 2]
++            let d' = mix d a b c ^^^ w[k + 3]
++            a <- a'
++            b <- b'
++            c <- c'
++            d <- d'
++
++        let last (p: uint32) (q: uint32) (s: uint32) (t: uint32) =
++            subWord ((p &&& 0xFF000000u) ||| (q &&& 0xFF0000u) ||| (s &&& 0xFF00u) ||| (t &&& 0xFFu))
++        let k = rounds * 4
++        let write i (v: uint32) = BinaryPrimitives.WriteUInt32BigEndian(Span(output, i * 4, 4), v ^^^ w[k + i])
++        let a', b', c', d' = last a b c d, last b c d a, last c d a b, last d a b c
++        write 0 a'
++        write 1 b'
++        write 2 c'
++        write 3 d'
++
++/// AES-256 CFB with 128-bit feedback and a zero IV. The length of data must be a multiple of 16.
++let private cfb (encrypting: bool) (key: byte[]) (data: byte[]) =
++    let aes = Aes256(key)
++    let result = Array.zeroCreate<byte> data.Length
++    let feedback = Array.zeroCreate<byte> 16
++    let stream = Array.zeroCreate<byte> 16
++
++    for block = 0 to data.Length / 16 - 1 do
++        aes.EncryptBlock(feedback, stream)
++        for i = 0 to 15 do
++            let p = block * 16 + i
++            result[p] <- data[p] ^^^ stream[i]
++            feedback[i] <- if encrypting then result[p] else data[p]
++
++    result
++
++let cfbEncrypt key data = cfb true key data
++let cfbDecrypt key data = cfb false key data
++
++let private md5Shifts = [| [| 7; 12; 17; 22 |]; [| 5; 9; 14; 20 |]; [| 4; 11; 16; 23 |]; [| 6; 10; 15; 21 |] |]
++let private md5Sines = Array.init 64 (fun i -> uint32 (Math.Floor(Math.Abs(Math.Sin(float (i + 1))) * 4294967296.0)))
++
++let md5 (data: byte[]) =
++    let padded = Array.zeroCreate<byte> ((data.Length + 8) / 64 * 64 + 64)
++    data.CopyTo(padded, 0)
++    padded[data.Length] <- 0x80uy
++    BinaryPrimitives.WriteUInt64LittleEndian(Span(padded, padded.Length - 8, 8), uint64 data.Length * 8UL)
++    let h = [| 0x67452301u; 0xefcdab89u; 0x98badcfeu; 0x10325476u |]
++
++    for block = 0 to padded.Length / 64 - 1 do
++        let mutable a = h[0]
++        let mutable b = h[1]
++        let mutable c = h[2]
++        let mutable d = h[3]
++        for i = 0 to 63 do
++            let f, g =
++                match i / 16 with
++                | 0 -> (b &&& c) ||| (~~~b &&& d), i
++                | 1 -> (d &&& b) ||| (~~~d &&& c), (5 * i + 1) % 16
++                | 2 -> b ^^^ c ^^^ d, (3 * i + 5) % 16
++                | _ -> c ^^^ (b ||| ~~~d), (7 * i) % 16
++            let m = BinaryPrimitives.ReadUInt32LittleEndian(ReadOnlySpan(padded, block * 64 + g * 4, 4))
++            let next = b + BitOperations.RotateLeft(a + f + md5Sines[i] + m, md5Shifts[i / 16][i % 4])
++            a <- d
++            d <- c
++            c <- b
++            b <- next
++        h[0] <- h[0] + a
++        h[1] <- h[1] + b
++        h[2] <- h[2] + c
++        h[3] <- h[3] + d
++
++    let result = Array.zeroCreate<byte> 16
++    h |> Array.iteri (fun i v -> BinaryPrimitives.WriteUInt32LittleEndian(Span(result, i * 4, 4), v))
++    result
+diff --git a/src/Rocksmith2014.Common/Rocksmith2014.Common.fsproj b/src/Rocksmith2014.Common/Rocksmith2014.Common.fsproj
+index 8f9f3fd..c95cd94 100644
+--- a/src/Rocksmith2014.Common/Rocksmith2014.Common.fsproj
++++ b/src/Rocksmith2014.Common/Rocksmith2014.Common.fsproj
+@@ -17,6 +17,7 @@
+   </PropertyGroup>
+ 
+   <ItemGroup>
++    <Compile Include="ManagedCrypto.fs" />
+     <Compile Include="FSharpJsonOptions.fs" />
+     <Compile Include="Types.fs" />
+     <Compile Include="Platform.fs" />
+diff --git a/src/Rocksmith2014.PSARC/Cryptography.fs b/src/Rocksmith2014.PSARC/Cryptography.fs
+index 305064c..da15502 100644
+--- a/src/Rocksmith2014.PSARC/Cryptography.fs
++++ b/src/Rocksmith2014.PSARC/Cryptography.fs
+@@ -4,6 +4,7 @@ open System
+ open System.IO
+ open System.Security.Cryptography
+ open System.Text
++open Rocksmith2014.Common
+ 
+ // Disable warning "This byte array literal contains 14 non-ASCII characters. All characters should be < 128y."
+ #nowarn "FS1253"
+@@ -25,8 +26,7 @@ let private getEncryptStream (output: Stream) =
+     let encryptor = aes.CreateEncryptor(psarcKey, Array.zeroCreate<byte> 16)
+     new CryptoStream(output, encryptor, CryptoStreamMode.Write, true)
+ 
+-/// Decrypts a PSARC header from the input stream.
+-let decrypt (input: Stream) (length: int32) =
++let private decryptNative (input: Stream) (length: int32) =
+     use aes = createAes ()
+     let cipherTextLength = aes.GetCiphertextLengthCfb(length, PaddingMode.Zeros, 128)
+ 
+@@ -37,13 +37,31 @@ let decrypt (input: Stream) (length: int32) =
+     // Ignore the zero padding (length < cipherTextLength)
+     new MemoryStream(decrypted, 0, length)
+ 
++/// Reads length bytes, followed by zeros up to a multiple of the block size.
++let private readPadded (input: Stream) (length: int) =
++    let buffer = Array.zeroCreate<byte> ((length + 15) / 16 * 16)
++    input.ReadExactly(buffer, 0, length)
++    buffer
++
++/// Decrypts a PSARC header from the input stream.
++let decrypt (input: Stream) (length: int32) =
++    if OperatingSystem.IsBrowser() then
++        new MemoryStream(ManagedCrypto.cfbDecrypt psarcKey (readPadded input length), 0, length)
++    else
++        decryptNative input length
++
+ /// Encrypts a plain PSARC header from the input stream into the output stream.
+ let encrypt (input: Stream) (output: Stream) =
+-    using (getEncryptStream output) input.CopyTo
++    if OperatingSystem.IsBrowser() then
++        output.Write(ManagedCrypto.cfbEncrypt psarcKey (readPadded input (int (input.Length - input.Position))))
++    else
++        using (getEncryptStream output) input.CopyTo
+ 
+ /// Calculates an MD5 hash for the given string.
+ let md5Hash (name: string) =
+     if String.IsNullOrEmpty(name) then
+         Array.zeroCreate<byte> 16
++    elif OperatingSystem.IsBrowser() then
++        ManagedCrypto.md5 (Encoding.ASCII.GetBytes(name))
+     else
+         using (MD5.Create()) (fun md5 -> md5.ComputeHash(Encoding.ASCII.GetBytes(name)))
+diff --git a/src/Rocksmith2014.SNG/Cryptography.fs b/src/Rocksmith2014.SNG/Cryptography.fs
+index 081fc7e..350e3ea 100644
+--- a/src/Rocksmith2014.SNG/Cryptography.fs
++++ b/src/Rocksmith2014.SNG/Cryptography.fs
+@@ -62,20 +62,28 @@ let private aesCtrTransformSIMD (input: Stream) (output: Stream) (key: byte[]) (
+             for i = 0 to bytesRead - 1 do
+                 output.WriteByte(buffer[i] ^^^ counterModeBlock[i])
+ 
++/// Returns a function that encrypts a 16-byte block. The browser has no AES in .NET.
++let private blockEncryptor (key: byte[]) : byte[] -> byte[] -> unit =
++    if OperatingSystem.IsBrowser() then
++        let aes = ManagedCrypto.Aes256(key)
++        fun input output -> aes.EncryptBlock(input, output)
++    else
++        let aes = Aes.Create()
++        aes.Mode <- CipherMode.ECB
++        aes.Padding <- PaddingMode.None
++        let encryptor = aes.CreateEncryptor(key, null)
++        fun input output -> encryptor.TransformBlock(input, 0, 16, output, 0) |> ignore
++
+ /// Based on https://stackoverflow.com/a/51188472
+ let private aesCtrTransform (input: Stream) (output: Stream) (key: byte[]) (iv: byte[]) =
+-    use aes = Aes.Create()
+-    aes.Mode <- CipherMode.ECB
+-    aes.Padding <- PaddingMode.None
+-
+     let blockSize = 16
+     let ctr = Array.copy iv
+-    let counterEncryptor = aes.CreateEncryptor(key, null)
++    let encryptBlock = blockEncryptor key
+     let buffer = (Array.zeroCreate<byte> blockSize).AsSpan()
+     let counterModeBlock = Array.zeroCreate<byte> blockSize
+ 
+     while input.Position < input.Length do
+-        ignore <| counterEncryptor.TransformBlock(ctr, 0, blockSize, counterModeBlock, 0)
++        encryptBlock ctr counterModeBlock
+         increment ctr
+ 
+         let bytesRead = input.Read(buffer)
