@@ -22,6 +22,7 @@
 - **Picks the tones** from the CDLC you already have installed, and follows the sound changes in the tab.
 - **Fills in the album, year and cover** if they are missing.
 - **Copies the song to the game**, with a report of the bars worth checking.
+- **Works in two ways**: installed on your computer, or [in the browser](#in-the-browser).
 - **Does not need Wwise.** The `.wem` audio is made by [wem-encoder](https://github.com/kamus1/wem-encoder), which other projects can use too.
 
 ## What you need
@@ -140,6 +141,32 @@ The idea comes from [kein194's fork](https://github.com/kein194/rsac-lamecombine
 
 The game folder defaults to Steam's `Rocksmith2014/dlc`. Change it in the web app's Settings.
 
+## In the browser
+
+There is a second way to use it: the same tool as a web page, with nothing to install. The browser does all the work, so your files never leave your computer: only the artist and title go to iTunes, if you let it look up the album and cover. It makes the same song as the local version.
+
+| | |
+|---|---|
+| **Browser** | A recent Chrome, Edge or Firefox. Safari has not been tried |
+| **Computer** | 1 to 2.5 GB of free memory while a song is made. A 4-minute song took a little over two minutes on my PC |
+| **First visit** | It downloads about 45 MB |
+
+**What changes from the local version:**
+- **Copying to the game:** Chrome and Edge can do it once you choose the `dlc` folder in Settings. Firefox does not let a page write in a folder, and Chrome and Edge refuse `Program Files`, where Steam usually is on Windows. In those cases, download the song and move it to the `dlc` folder yourself.
+- **Your songs** are kept in the browser. Download the ones you want to keep: clearing the site's data deletes them.
+- **Tones:** choose the `dlc` folder when it asks. The browser may call it "upload", but nothing is sent.
+- **No command line**, so no `--timing`, `--keep-tuning` or tone file of your own.
+
+**To build the page** you need Linux with the .NET 10 SDK, [Emscripten](https://emscripten.org), Python 3, curl, git and patch:
+
+```
+git submodule update --init
+sh site/build.sh
+python3 -m http.server 8123 --bind 127.0.0.1 -d build/site
+```
+
+It opens at http://localhost:8123. `build/site` is only files, so any static hosting can serve it.
+
 ## Tones
 
 Run `.\cdlc tones` once, or use Settings → Tone library in the web app. It copies the guitar tones from the CDLC you have installed.
@@ -181,6 +208,7 @@ The sync compares the notes and drums of the tab with the recording. Details and
 - [Rocksmith2014.NET](https://github.com/iminashi/Rocksmith2014.NET) (MIT): packaging and dynamic difficulty. The default cover image comes from its tests.
 - [alphaTab](https://github.com/CoderLine/alphaTab): Guitar Pro reading.
 - [librosa](https://github.com/librosa/librosa): audio analysis.
+- [Pyodide](https://github.com/pyodide/pyodide): Python in the browser. The page links to the licenses of everything it includes.
 
 ## License
 
