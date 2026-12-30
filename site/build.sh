@@ -54,7 +54,11 @@ if [ "$1" != "--page" ]; then
 fi
 
 rm -rf "$OUT" && mkdir -p "$OUT/encoder" "$OUT/rsbuild"
-cp "$ROOT"/site/*.mjs "$ROOT"/site/*.html "$OUT/"
+cp "$ROOT"/site/*.mjs "$ROOT"/cdlc/web/static/app.js "$ROOT"/cdlc/web/static/style.css "$OUT/"
+# The interface is the local one, with main.mjs to put the browser behind it
+sed -e 's|/static/style.css|./style.css|' -e 's|<script src="/static/app.js"></script>|<script type="module" src="./main.mjs"></script>|' \
+    "$ROOT/cdlc/web/static/index.html" > "$OUT/index.html"
+if grep -n '/static/' "$OUT/index.html" || ! grep -q main.mjs "$OUT/index.html"; then echo "index.html changed: fix the sed above"; exit 1; fi
 cp -r "$WHEELS" "$OUT/pyodide"
 cp "$ROOT"/build/wasm/rsbuild/wwwroot/_framework/* "$OUT/rsbuild/"
 cp "$ROOT"/external/wem-encoder/build/encode.mjs "$ROOT"/external/wem-encoder/build/encode.wasm "$OUT/encoder/"

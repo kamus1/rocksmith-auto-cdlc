@@ -6,12 +6,16 @@ Those functions are asynchronous; run_sync waits for them without blocking the p
 
 import hashlib
 import io
+import json
+import shutil
 import sys
+import traceback
 import urllib.request
 import wave
 from pathlib import Path
 
 import numpy as np
+from js import Object
 from pyodide.ffi import JsException, run_sync, to_js
 
 import librosa.feature
@@ -24,6 +28,7 @@ import wem  # noqa: E402
 
 host = None                 # the functions of worker.mjs
 COVER_SIZES = (64, 128, 256)
+DLC = pipeline.ROOT / "dlc"     # the names (or the files) of the game's folder
 
 
 def cached(function):
@@ -62,7 +67,19 @@ def to_wem(wav: Path) -> None:
     ogg.unlink()
 
 
+def make_textures(cover: Path) -> None:
+    """The .dds files that RsBuild looks for next to the cover."""
+    run_sync(host.coverPixels(str(cover), to_js(list(COVER_SIZES))))
+    for size in COVER_SIZES:
+        pixels = cover.with_name(f"{cover.stem}{size}.rgba")
+        run_rsbuild("cover-dds", str(pixels), str(size), str(pixels.with_suffix(".dds")))
+        pixels.unlink()
+
+
 def rsbuild(*args: str, env: dict | None = None) -> str:
+    if args[0] == "pack":
+        project = Path(args[1])
+        make_textures(project.parent / json.loads(project.read_text(encoding="utf-8-sig"))["AlbumArtFile"])
     if args[0] != "build":
         return run_rsbuild(*args)
     # The browser starts no processes: the .wem files and the cover's textures are made before the package
@@ -79,12 +96,7 @@ def rsbuild(*args: str, env: dict | None = None) -> str:
     run_rsbuild("preview", str(wav), str(preview), opts["--preview-ms"])
     to_wem(wav)
     to_wem(preview)
-    cover = Path(opts["--cover"])
-    run_sync(host.coverPixels(str(cover), to_js(list(COVER_SIZES))))
-    for size in COVER_SIZES:
-        pixels = cover.with_name(f"{cover.stem}{size}.rgba")
-        run_rsbuild("cover-dds", str(pixels), str(size), str(pixels.with_suffix(".dds")))
-        pixels.unlink()
+    make_textures(Path(opts["--cover"]))
     opts["--wem-cmd"] = "ready"
     return run_rsbuild("build", *(x for option in opts.items() for x in option))
 
@@ -106,14 +118,63 @@ def install(functions) -> None:
     pipeline.builtin_encoder = lambda: "in the browser"
     pipeline.ensure_wem_encoder = lambda on_log=print: None
     urllib.request.urlopen = urlopen
+    pipeline.save_config(dlc_dir=str(DLC))
 
 
-def build(tab: str, audio_file: str | None, options: dict, emit) -> dict:
-    """Makes the song. emit(type, ...) receives the progress. Returns the package's path and what to show about it."""
-    opts = pipeline.BuildOptions(audio=Path(audio_file) if audio_file else None, tab=Path(tab), deploy=False, **options)
+# ---------------------------------------------------------------- what the page asks for (worker.mjs)
+
+def inspect(tab: str) -> dict:
+    """The tab's tracks and the automatic choice, as /api/inspect in cdlc/web/app.py."""
     try:
-        r = pipeline.build_song(opts, on_step=lambda n, title: emit("step", title, n), on_log=lambda line: emit("log", line))
+        info = pipeline.inspect_tab(Path(tab))
+        lead, rhythm, description = pipeline.choose_tracks(info)
+        bass, bass_name = pipeline.choose_bass(info, {lead} | ({rhythm} if rhythm is not None else set()))
     except PipelineError as e:
-        return {"error": str(e), "detail": e.detail}
-    return {"psarc": str(r.psarc), "report": str(r.report), "tracks": r.tracks, "tone": r.tone, "warnings": r.warnings,
+        raise PipelineError(f"Could not read the tab (is it a Guitar Pro file?): {e}", e.detail) from e
+    if bass is not None:
+        description += f", Bass = {bass_name}"
+    return {"info": info, "auto": {"lead": lead, "rhythm": rhythm, "bass": bass, "description": description}}
+
+
+def song_files(folder: Path, psarc: Path) -> list[str]:
+    """What the page keeps of a song: the package, its report and what packing it again needs."""
+    keep = [folder / "cover.jpg", folder / "song.wem", folder / "song_preview.wem", psarc,
+            *(f for f in (folder / "pkg").iterdir() if f.suffix != ".psarc")]
+    return [str(f.relative_to(folder)) for f in keep if f.is_file()]
+
+
+def build(tab: str, audio_file: str | None, cover: str | None, options: dict, emit) -> dict:
+    opts = pipeline.BuildOptions(audio=Path(audio_file) if audio_file else None, tab=Path(tab), cover=cover,
+                                 deploy=False, **options)
+    # Step 5 is the page's: keeping the song and copying it to the game
+    r = pipeline.build_song(opts, on_step=lambda n, title: n < pipeline.STEPS and emit("step", title, n),
+                            on_log=lambda line: emit("log", line))
+    return {"name": r.out_dir.name, "folder": str(r.out_dir), "psarc": str(r.psarc.relative_to(r.out_dir)),
+            "files": song_files(r.out_dir, r.psarc), "tracks": r.tracks, "tone": r.tone, "warnings": r.warnings,
             "meta": {k: v for k, v in r.meta.items() if k != "cover"}}
+
+
+def refresh_cover(folder: str) -> dict:
+    r = pipeline.refresh_cover(Path(folder))
+    return {"album": r["album"], "year": r["year"], "psarc": str(r["psarc"].relative_to(folder)),
+            "files": song_files(Path(folder), r["psarc"])}
+
+
+def tones() -> dict:
+    """The tone library of the packages in dlc/, as a .zip, and how many there are of each category."""
+    log = pipeline.build_tones()
+    index = json.loads((pipeline.TONES_DIR / "index.json").read_text(encoding="utf-8"))
+    archive = shutil.make_archive(str(pipeline.ROOT / "tones"), "zip", pipeline.TONES_DIR)
+    return {"zip": Path(archive).name, "log": log, "total": len(index),
+            "categories": {c: sum(e["Descriptors"] in wanted for e in index) for c, wanted in pipeline.TONE_CATEGORIES.items()}}
+
+
+def run(name: str, args: list) -> dict:
+    """Calls one of the functions above. The errors come back as {error, detail}."""
+    try:
+        return to_js(globals()[name](*args), dict_converter=Object.fromEntries)
+    except PipelineError as e:
+        failed = {"error": str(e), "detail": e.detail}
+    except Exception as e:  # noqa: BLE001 — every failure must reach the page
+        failed = {"error": f"Unexpected error: {e!r}", "detail": traceback.format_exc()}
+    return to_js(failed, dict_converter=Object.fromEntries)

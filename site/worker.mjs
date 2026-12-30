@@ -1,6 +1,6 @@
-// Makes one song, with everything the local version uses: cdlc/ in Python (Pyodide), RsBuild (.NET) and the .wem
-// encoder (C), all in WebAssembly. One worker per song: RsBuild numbers the phrases from where the last song ended,
-// and closing the worker is what returns the memory.
+// Everything the local version uses, in WebAssembly: cdlc/ in Python (Pyodide), RsBuild (.NET) and the .wem encoder
+// (C). It makes one song at most: RsBuild numbers the phrases from where the last song ended, and closing the worker
+// is what returns the memory.
 import { loadPyodide } from "./pyodide/pyodide.mjs";
 import { dotnet } from "./rsbuild/dotnet.js";
 import createEncoder from "./encoder/encode.mjs";
@@ -27,7 +27,7 @@ const loadPython = async () => {
 const decodeInPage = (data, pad) => new Promise((resolve, reject) => {
   const { port1, port2 } = new MessageChannel();
   port1.onmessage = ({ data: { wav, error } }) => { port1.close(); wav ? resolve(wav) : reject(new Error(error)); };
-  postMessage({ type: "decode", data, pad, port: port2 }, [data.buffer, port2]);
+  postMessage({ op: "decode", data, pad, port: port2 }, [data.buffer, port2]);
 });
 
 /** What browser.py asks for, with paths of the shared file system. */
@@ -62,29 +62,103 @@ const hostFunctions = ({ Host, fs }) => ({
   },
 });
 
-async function build({ tab, audio, options }) {
-  if (!("Suspending" in WebAssembly)) throw new Error("This browser is too old for this page: it has no JSPI (WebAssembly.Suspending).");
+/** A read-only file of the user's PC in .NET's file system, read as it is asked for: the CDLC of a game take gigabytes. */
+function mountFile(fs, path, file) {
+  const CHUNK = 1 << 20, reader = new FileReaderSync();
+  let start = -1, chunk;
+  fs.writeFile(path, "");
+  const { node } = fs.lookupPath(path);
+  node.usedBytes = file.size;
+  node.stream_ops = { ...node.stream_ops, read(stream, buffer, offset, length, position) {
+    let done = 0;
+    while (done < length && position + done < file.size) {
+      const at = position + done, first = at - at % CHUNK;
+      if (first !== start) {
+        chunk = new Uint8Array(reader.readAsArrayBuffer(file.slice(first, first + CHUNK)));
+        start = first;
+      }
+      const part = chunk.subarray(at - first, at - first + length - done);
+      buffer.set(part, offset + done);
+      done += part.length;
+    }
+    return done;
+  } };
+}
+
+async function load() {
+  if (!("Suspending" in WebAssembly)) throw new Error("This browser cannot make songs: it has no JSPI (WebAssembly.Suspending). Use Chrome or Edge 137 or later.");
   const [rsbuild, python, source] = await Promise.all([
     loadRsBuild(), loadPython(), fetch("./cdlc.zip").then(r => r.arrayBuffer())]);
   const { fs } = rsbuild;
-  fs.mkdirTree(ROOT + "/uploads");
+  for (const folder of ["uploads", "dlc", "build"]) fs.mkdirTree(`${ROOT}/${folder}`);
   python.FS.mkdirTree(ROOT);
   python.FS.mount(python.FS.filesystems.PROXYFS, { root: ROOT, fs }, ROOT);
   python.unpackArchive(source, "zip", { extractDir: ROOT });
-  const upload = file => {
-    const path = `${ROOT}/uploads/${file.name.replaceAll("/", "_")}`;
-    fs.writeFile(path, new Uint8Array(file.data));
-    return path;
-  };
   python.runPython(`import sys; sys.path[:0] = ["${ROOT}", "${ROOT}/py"]`);
   const browser = python.pyimport("browser");
   browser.install(hostFunctions(rsbuild));
-  const result = await browser.build.callPromising(upload(tab), audio ? upload(audio) : undefined, python.toPy(options),
-    (type, text, step) => postMessage({ type, text, step }));
-  const { error, detail, ...song } = result.toJs({ dict_converter: Object.fromEntries });
-  if (error) throw Object.assign(new Error(error), { detail });
-  const data = fs.readFile(song.psarc).slice();
-  postMessage({ type: "done", ...song, name: song.psarc.split("/").pop(), report: fs.readFile(song.report, { encoding: "utf8" }), data }, [data.buffer]);
+
+  const upload = async file => {
+    if (!file) return undefined;
+    const path = `${ROOT}/uploads/${file.name.replaceAll("/", "_")}`;
+    fs.writeFile(path, new Uint8Array(await file.arrayBuffer()));
+    return path;
+  };
+  /** Calls a function of browser.py, which returns { error, detail } if it fails with a message for the user. */
+  const call = async (name, ...args) => {
+    const result = await browser.run.callPromising(name, python.toPy(args));
+    if (result.error) throw Object.assign(new Error(result.error), { detail: result.detail });
+    return result;
+  };
+  /** Files of a folder, { relative path: bytes }. */
+  const read = (folder, paths) => Object.fromEntries(paths.map(path => [path, fs.readFile(`${folder}/${path}`)]));
+  /** Empty files with the names in the game's dlc/ folder: a new package takes the version after them. */
+  const nameVersions = names => { for (const name of names) fs.writeFile(`${ROOT}/dlc/${name}`, ""); };
+
+  return {
+    /** Tab (File) → its tracks and the automatic choice. */
+    async inspect({ tab }) {
+      return call("inspect", await upload(tab));
+    },
+    /** Tab, audio and cover (File) → the song. options: those of BuildOptions in cdlc/pipeline.py. */
+    async build({ tab, audio, cover, options, names, tones }, emit) {
+      nameVersions(names);
+      if (tones) python.unpackArchive(await tones.arrayBuffer(), "zip", { extractDir: ROOT + "/build/tones" });
+      const song = await call("build", await upload(tab), await upload(audio), await upload(cover), options,
+        (type, text, n) => emit(type === "step" ? { type, title: text, n } : { type, line: text }));
+      return { ...song, files: read(song.folder, song.files) };
+    },
+    /** A song made before ({ path: Blob }) → the same one with the cover iTunes has now. */
+    async cover({ name, files, names }) {
+      nameVersions(names);
+      const folder = `${ROOT}/build/${name}`;
+      fs.mkdirTree(folder + "/pkg");
+      for (const [path, blob] of Object.entries(files)) fs.writeFile(`${folder}/${path}`, new Uint8Array(await blob.arrayBuffer()));
+      const song = await call("refresh_cover", folder);
+      return { ...song, files: read(folder, song.files) };
+    },
+    /** The game's packages (File) → a .zip with their tones. */
+    async tones({ files }) {
+      files.forEach((file, i) => {        // each in a folder of its own: two can have the same name
+        fs.mkdirTree(`${ROOT}/dlc/${i}`);
+        mountFile(fs, `${ROOT}/dlc/${i}/${file.name}`, file);
+      });
+      const { zip, ...found } = await call("tones");
+      return { ...found, files: read(ROOT, [zip]) };
+    },
+  };
 }
 
-onmessage = ({ data }) => build(data).catch(e => postMessage({ type: "error", message: e.message, detail: e.detail ?? e.stack }));
+const operations = load();
+operations.catch(e => postMessage({ fatal: true, error: e.message || String(e), detail: e.stack }));
+
+onmessage = async ({ data: { id, op, args } }) => {
+  const ready = await operations.catch(() => null);
+  if (!ready) return;
+  try {
+    const result = await ready[op](args, event => postMessage({ id, event }));
+    postMessage({ id, result }, Object.values(result.files ?? {}).map(bytes => bytes.buffer));
+  } catch (e) {
+    postMessage({ id, error: e.message || String(e), detail: e.detail ?? e.stack });
+  }
+};

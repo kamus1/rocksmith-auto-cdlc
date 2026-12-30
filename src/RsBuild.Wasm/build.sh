@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds RsBuild for the browser into build/wasm/rsbuild/ (needs the .NET 10 SDK, git and patch).
-# .NET has no AES or MD5 in the browser: rocksmith2014-net.patch adds them to a copy of Rocksmith2014.NET,
-# so the submodule stays as it is.
+# .NET has no AES or MD5 in the browser, nor can it wait for a read there: rocksmith2014-net.patch changes that in a
+# copy of Rocksmith2014.NET, so the submodule stays as it is.
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 SUB="$ROOT/external/Rocksmith2014.NET"

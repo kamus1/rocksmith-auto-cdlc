@@ -260,3 +260,96 @@ index 081fc7e..350e3ea 100644
          increment ctr
  
          let bytesRead = input.Read(buffer)
+--- a/src/Rocksmith2014.PSARC/PSARC.fs
++++ b/src/Rocksmith2014.PSARC/PSARC.fs
+@@ -27,45 +27,34 @@
+     let buffer =
+         ArrayPool<byte>.Shared.Rent(int header.BlockSizeAlloc)
+ 
++    // Without waiting for anything: the constructor needs it finished, and a browser has a single thread
+     let inflateEntry (entry: Entry) (output: Stream) =
+-        backgroundTask {
+-            let blockSize = int header.BlockSizeAlloc
+-            let mutable zIndex = int entry.ZIndexBegin
+-
+-            try
+-                do! inflateSemphore.WaitAsync()
+-                source.Position <- int64 entry.Offset
+-
+-                while output.Length < int64 entry.Length do
+-                    match int blockSizeTable[zIndex] with
+-                    | 0 ->
+-                        // Raw, full cluster used
+-                        do! source.ReadExactlyAsync(buffer, 0, blockSize)
+-                        do! output.WriteAsync(buffer, 0, blockSize)
+-                    | size ->
+-                        do! source.ReadExactlyAsync(buffer, 0, size)
+-
+-                        if Utils.hasZlibHeader buffer then
+-                            try
+-                                use memory = new MemoryStream(buffer, 0, size)
+-                                Compression.unzip memory output
+-                            with _ ->
+-                                (* audio.psarc contains a block for a wem file that starts with the same bytes as a zlib header.
+-                                    Wem files are not compressed in official PSARC files.
+-
+-                                    Whether a file is compressed cannot be determined from the first block.
+-                                    The Toolkit can create archives that contain SNG files that are partially compressed. *)
+-                                do! output.WriteAsync(buffer, 0, size)
+-                        else
+-                            do! output.WriteAsync(buffer, 0, size)
+-
+-                    zIndex <- zIndex + 1
+-            finally
+-                inflateSemphore.Release() |> ignore
+-
+-            output.Position <- 0L
+-            do! output.FlushAsync()
+-        }
++        let blockSize = int header.BlockSizeAlloc
++        let mutable zIndex = int entry.ZIndexBegin
++        source.Position <- int64 entry.Offset
++
++        while output.Length < int64 entry.Length do
++            match int blockSizeTable[zIndex] with
++            | 0 ->
++                source.ReadExactly(buffer, 0, blockSize)
++                output.Write(buffer, 0, blockSize)
++            | size ->
++                source.ReadExactly(buffer, 0, size)
++
++                if Utils.hasZlibHeader buffer then
++                    try
++                        use memory = new MemoryStream(buffer, 0, size)
++                        Compression.unzip memory output
++                    with _ ->
++                        output.Write(buffer, 0, size)
++                else
++                    output.Write(buffer, 0, size)
++
++            zIndex <- zIndex + 1
++
++        output.Position <- 0L
++        output.Flush()
++        Task.CompletedTask
+ 
+     let mutable manifest =
+         if toc.Count > 1 then
+--- a/src/Rocksmith2014.Common/Manifest/Tone.fs
++++ b/src/Rocksmith2014.Common/Manifest/Tone.fs
+@@ -340,11 +340,10 @@
+ 
+     /// Exports a tone into a JSON file.
+     let exportJson (path: string) (tone: Tone) =
+-        backgroundTask {
+-            use file = File.Create(path)
+-            let options = FSharpJsonOptions.Create(indent = true, ignoreNull = true)
+-            do! JsonSerializer.SerializeAsync(file, toDto tone, options)
+-        }
++        // Without waiting for anything: a browser has a single thread
++        let options = FSharpJsonOptions.Create(indent = true, ignoreNull = true)
++        File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(toDto tone, options))
++        System.Threading.Tasks.Task.FromResult(())
+ 
+     /// Exports a tone into an XML file in a format that is compatible with the Toolkit.
+     let exportXml (path: string) (tone: Tone) =
