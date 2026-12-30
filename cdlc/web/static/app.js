@@ -1,5 +1,7 @@
 "use strict";
-// Local web UI for the CDLC generator: no dependencies, talks to cdlc/web/app.py.
+// Web UI for the CDLC generator: no dependencies. It talks to cdlc/web/app.py or, in the static page (site/), to
+// site/backend.mjs, which does the same work in the browser.
+const backend = window.cdlcBackend;
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -20,6 +22,7 @@ const ICON = {
 };
 
 async function api(path, opts = {}) {
+  if (backend) return backend.api(path, opts);
   const r = await fetch(path, opts);
   const body = (r.headers.get("content-type") || "").includes("json") ? await r.json() : await r.text();
   if (!r.ok) throw new Error(body?.detail || body || r.statusText);
@@ -46,7 +49,8 @@ function showView(name) {
 }
 
 // ------------------------------------------------------------------ environment status
-const CHECK_NAMES = { encoder: ".wem encoder", ffmpeg: "ffmpeg", dotnet: ".NET", rsbuild: "RsBuild", dlc: "Game folder", tones: "Tones" };
+const CHECK_NAMES = { encoder: ".wem encoder", ffmpeg: "ffmpeg", dotnet: ".NET", rsbuild: "RsBuild", dlc: "Game folder", tones: "Tones",
+  browser: "Browser", memory: "Memory" };
 async function loadStatus() {
   const s = await api("/api/status");
   const missing = s.checks.filter((c) => !c.ok && c.key !== "tones" && c.key !== "rsbuild");
@@ -272,6 +276,7 @@ let elapsedTimer;
 function resetProgress() {
   $("#progress").hidden = false;
   $("#result").replaceChildren();
+  $("#result-foot")?.remove();
   $("#log").textContent = "";
   $("#log-box").open = false;
   $("#steps").replaceChildren(...STEP_NAMES.map((name, i) => el("li", { class: "pending", "data-n": i },
@@ -325,9 +330,11 @@ function followBuild(jobId) {
       showResult(true,
         el("strong", {}, `${r.meta.artist} — ${r.meta.title}${r.version ? ` (v${r.version})` : ""} ready`),
         el("span", {}, r.deployed ? "Copied to the game. Go back to the Rocksmith title screen to load it."
-          : `Not copied to the game: ${r.psarc}`),
+          : backend ? "Download it into the game's dlc folder and delete there its previous version, if there is one." : `Not copied to the game: ${r.psarc}`),
         el("span", { class: "muted small" }, `${r.tracks} · Tone: ${r.tone}`),
         warningList(r.warnings));
+      if (backend) $("#progress").append(el("div", { class: "card-foot", id: "result-foot" }, el("span", { class: "muted small mono" }, r.deployed ?? r.psarc),
+        el("button", { class: "btn primary", onclick: () => backend.download(r.name) }, "Download .psarc")));
       end();
     } else if (ev.type === "error") {
       finishCurrent(ev.t, "error");
@@ -350,6 +357,7 @@ function followBuild(jobId) {
 }
 
 function follow(jobId, onEvent) {
+  if (backend) return backend.follow(jobId, onEvent);
   const es = new EventSource(`/api/jobs/${jobId}/events`);
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
@@ -374,13 +382,13 @@ async function loadSongs() {
       s.deployed ? "In the game" : "Not in the game");
     const badges = [
       s.version ? el("span", { class: "badge mono" }, `v${s.version}`) : null,
-      deployed,
+      !backend || backend.copies ? deployed : null,
       s.warnings.length ? el("span", { class: "badge warn", title: s.warnings.join("\n") },
         `${s.warnings.length} warning${s.warnings.length > 1 ? "s" : ""}`) : null,
     ];
     return el("article", { class: "song" },
       el("div", { class: "art", html: s.cover ? "" : ICON.music },
-        s.cover ? el("img", { src: `/api/songs/${s.name}/cover`, alt: "", loading: "lazy" }) : null),
+        s.cover ? el("img", { src: backend ? s.cover : `/api/songs/${s.name}/cover`, alt: "", loading: "lazy" }) : null),
       el("div", { class: "song-body" },
         el("span", { class: "song-title" }, s.title), el("span", { class: "song-artist" }, s.artist),
         el("div", { class: "badges" }, badges),
@@ -395,14 +403,19 @@ async function loadSongs() {
               loadSongs();
             } catch (err) { toast(err.message); e.target.disabled = false; e.target.textContent = "Find cover"; }
           } }, "Find cover"),
-          el("button", { class: "btn sm", onclick: async (e) => {
+          backend ? el("button", { class: "btn sm", onclick: () => backend.download(s.name) }, "Download") : null,
+          backend && !backend.copies ? null : el("button", { class: "btn sm", onclick: async (e) => {
             e.target.disabled = true;
             try {
               const r = await api(`/api/songs/${s.name}/deploy`, { method: "POST" });
               toast(`Copied as ${r.deployed}. Go back to the game's title screen.`);
               loadSongs();
             } catch (err) { toast(err.message); e.target.disabled = false; }
-          } }, s.deployed ? "Copy again" : "Copy to the game"))));
+          } }, s.deployed ? "Copy again" : "Copy to the game"),
+          backend ? el("button", { class: "btn sm", title: "Delete it from this browser. The one in the game stays.", onclick: async (e) => {
+            if (e.target.dataset.sure) { await backend.remove(s.name); loadSongs(); }
+            else { e.target.dataset.sure = 1; e.target.textContent = "Delete for good?"; }
+          } }, "Delete") : null)));
   }));
 }
 

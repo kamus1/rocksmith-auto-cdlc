@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- RsBuild as a library, for the browser (RsBuild.Wasm). It uses the copy of Rocksmith2014.NET that
+       RsBuild.Wasm/build.sh makes with rocksmith2014-net.patch applied. -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>
+    <Net>..\..\build\wasm\Rocksmith2014.NET\src</Net>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../RsBuild/GpImport.fs" />
+    <Compile Include="../RsBuild/Align.fs" />
+    <Compile Include="../RsBuild/ArrangementBuilder.fs" />
+    <Compile Include="../RsBuild/Combo.fs" />
+    <Compile Include="../RsBuild/Tones.fs" />
+    <Compile Include="../RsBuild/Dxt1.fs" />
+    <Compile Include="../RsBuild/Package.fs" />
+    <Compile Include="../RsBuild/Program.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(Net)\Rocksmith2014.XML\Rocksmith2014.XML.csproj" />
+    <ProjectReference Include="$(Net)\Rocksmith2014.XML.Processing\Rocksmith2014.XML.Processing.fsproj" />
+    <ProjectReference Include="$(Net)\Rocksmith2014.DD\Rocksmith2014.DD.fsproj" />
+    <ProjectReference Include="$(Net)\Rocksmith2014.Audio\Rocksmith2014.Audio.fsproj" />
+    <ProjectReference Include="$(Net)\Rocksmith2014.DLCProject\Rocksmith2014.DLCProject.fsproj" />
+    <ProjectReference Include="$(Net)\Rocksmith2014.Common\Rocksmith2014.Common.fsproj" />
+    <ProjectReference Include="$(Net)\Rocksmith2014.PSARC\Rocksmith2014.PSARC.fsproj" />
+  </ItemGroup>
+
+  <!-- Same versions as RsBuild.fsproj -->
+  <ItemGroup>
+    <PackageReference Include="AlphaTab" Version="1.8.4" />
+    <PackageReference Include="FSharp.Core" Version="10.1.401" />
+  </ItemGroup>
+
+</Project>

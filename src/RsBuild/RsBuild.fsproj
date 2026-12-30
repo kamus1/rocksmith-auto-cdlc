@@ -14,6 +14,7 @@
     <Compile Include="ArrangementBuilder.fs" />
     <Compile Include="Combo.fs" />
     <Compile Include="Tones.fs" />
+    <Compile Include="Dxt1.fs" />
     <Compile Include="Package.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>

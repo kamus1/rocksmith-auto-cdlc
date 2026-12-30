@@ -76,13 +76,17 @@ let private runWemCommand (command: string) (wav: string) (wem: string) =
         failwith $"wem conversion failed ({command}): {err}"
 
 /// Creates the preview (28 s from previewStartMs) and converts song and preview to .wem with wemCommand
-/// (external/wem-encoder/wav2wem.py).
+/// (external/wem-encoder/wav2wem.py). "ready": they are already there, as the browser cannot start processes.
 let convertAudio (wav: string) (previewStartMs: float) (wemCommand: string) =
     let previewWav = Path.Combine(Path.GetDirectoryName wav, Path.GetFileNameWithoutExtension wav + "_preview.wav")
     Preview.create wav previewWav (TimeSpan.FromMilliseconds previewStartMs)
     for f in [ wav; previewWav ] do
-        printfn "wem: %s" (Path.GetFileName f)
-        runWemCommand wemCommand f (Path.ChangeExtension(f, "wem"))
+        let wem = Path.ChangeExtension(f, "wem")
+        if wemCommand <> "ready" then
+            printfn "wem: %s" (Path.GetFileName f)
+            runWemCommand wemCommand f wem
+        elif not (File.Exists wem) then
+            failwith $"Missing {wem}"
     previewWav
 
 let private sortable (s: string) =

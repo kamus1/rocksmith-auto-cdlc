@@ -124,7 +124,10 @@ let private usage () =
     eprintfn "                [--variant V]   (variant: goes in the title and key, coexists with the normal version)"
     eprintfn "                [--key-shift N] (semitones added to the tuning; default: the shift in the bar times, 0 keeps the tab's)"
     eprintfn "                --wem-cmd \"python external/wem-encoder/wav2wem.py\"   (wav → wem command)"
+    eprintfn "                (or --wem-cmd ready: the .wem files are already next to the .wav ones)"
     eprintfn "  RsBuild tones <dlc_folder> <out_dir>     (extracts guitar tones from the .psarc files)"
+    eprintfn "  RsBuild preview <wav> <out.wav> <start_ms>      (the preview clip, before its .wem)"
+    eprintfn "  RsBuild cover-dds <pixels.rgba> <size> <out.dds>   (a square cover, without ImageMagick)"
     eprintfn "  RsBuild pack <project.rs2dlc> <out_without_extension>"
     eprintfn "  RsBuild unpack <file.psarc> <out_dir>      (extracts all files and lists them)"
     eprintfn "  RsBuild backing-track <tab> <out_without_extension>   (GP8: saves the embedded audio, prints its path)"
@@ -166,8 +169,8 @@ let private timingFromTempo (offsetMs: float) : Timing =
         let t = ArrangementBuilder.barTimesFromTempo score order offsetMs
         t, t[1..], [], 0
 
-[<EntryPoint>]
-let main argv =
+/// Runs a command and returns the exit code. It never blocks on a task: the browser has one thread.
+let run (argv: string[]) = task {
     Console.OutputEncoding <- Text.Encoding.UTF8
     // Decimal points in messages and reports regardless of the system locale
     Globalization.CultureInfo.DefaultThreadCurrentCulture <- Globalization.CultureInfo.InvariantCulture
@@ -175,15 +178,15 @@ let main argv =
     match argv with
     | [| "inspect-json"; tab |] ->
         printfn "%s" (GpImport.inspectJson (Path.GetFullPath tab))
-        0
+        return 0
     | [| "inspect"; tab |] ->
         GpImport.inspect (Path.GetFullPath tab)
-        0
+        return 0
     | [| "backing-track"; tab; outBase |] ->
         match GpImport.backingTrack (GpImport.load (Path.GetFullPath tab)) with
         | None ->
             eprintfn "The tab has no embedded audio"
-            1
+            return 1
         | Some bytes ->
             let ext =
                 let starts (sig': string) = bytes.Length >= sig'.Length && Text.Encoding.ASCII.GetString(bytes, 0, sig'.Length) = sig'
@@ -195,14 +198,14 @@ let main argv =
             let path = Path.GetFullPath outBase + "." + ext
             File.WriteAllBytes(path, bytes)
             printfn "%s" path
-            0
+            return 0
     | [| "timeline"; tab; outJson |] ->
         GpImport.exportTimeline (Path.GetFullPath tab) (Path.GetFullPath outJson)
-        0
+        return 0
     | [| "xml"; tab; track; offsetMs; songLengthMs; outXml |] ->
         let _, _, report, _ = tabToXml (Path.GetFullPath tab) (int track) ArrangementBuilder.Lead (timingFromTempo (float offsetMs)) (int songLengthMs) (Path.GetFullPath outXml) Map.empty
         report |> List.iter (printfn "%s")
-        0
+        return 0
     | [| "combo-xml"; tab; lead; other; offsetMs; songLengthMs; outXml |]
     | [| "combo-xml"; tab; lead; other; offsetMs; songLengthMs; outXml; _ |] ->
         let timing = if argv.Length > 7 then timingFromJson (Path.GetFullPath argv[7]) None else timingFromTempo (float offsetMs)
@@ -211,32 +214,38 @@ let main argv =
         match comboToXml (Path.GetFullPath tab) (int lead) (int other) timing (int songLengthMs) (Path.GetFullPath outXml) keys with
         | Ok(_, _, report, _) ->
             report |> List.iter (printfn "%s")
-            0
+            return 0
         | Error why ->
             eprintfn "No Combo: %s" why
-            1
+            return 1
     | [| "combo-fills"; tab; lead |] ->
         for track, ms in comboFills (Path.GetFullPath tab) (int lead) do printfn "%d %d" track ms
-        0
+        return 0
     | [| "tones"; dlcDir; outDir |] ->
         let psarcs = Directory.EnumerateFiles(Path.GetFullPath dlcDir, "*_p.psarc", SearchOption.AllDirectories)
         let entries = Tones.extract psarcs (Path.GetFullPath outDir)
         if entries.Count = 0 then
             eprintfn "No tones found in %s; the existing library was left as it was." dlcDir
-            1
+            return 1
         else
             printfn "%d tones extracted to %s" entries.Count outDir
-            0
+            return 0
     | [| "unpack"; psarcPath; outDir |] ->
         use psarc = Rocksmith2014.PSARC.PSARC.OpenFile(Path.GetFullPath psarcPath)
-        psarc.ExtractFiles(Path.GetFullPath outDir).GetAwaiter().GetResult()
+        do! psarc.ExtractFiles(Path.GetFullPath outDir)
         for name in psarc.Manifest do
             printfn "%10d  %s" (FileInfo(Path.Combine(outDir, name)).Length) name
-        0
+        return 0
+    | [| "preview"; wav; previewWav; startMs |] ->
+        Rocksmith2014.Audio.Preview.create (Path.GetFullPath wav) (Path.GetFullPath previewWav) (TimeSpan.FromMilliseconds(float startMs))
+        return 0
+    | [| "cover-dds"; rgba; size; dds |] ->
+        Dxt1.write (File.ReadAllBytes(Path.GetFullPath rgba)) (int size) (Path.GetFullPath dds)
+        return 0
     | [| "pack"; project; outBase |] ->
-        let psarc = (Package.buildFromProject (Path.GetFullPath project) (Path.GetFullPath outBase)).GetAwaiter().GetResult()
+        let! psarc = Package.buildFromProject (Path.GetFullPath project) (Path.GetFullPath outBase)
         printfn "OK %s" psarc
-        0
+        return 0
     | args when args.Length > 0 && args[0] = "build" ->
         let a = parseArgs args[1..]
         let req k = match a.TryFind k with Some v -> v | None -> failwith $"Missing --{k}"
@@ -326,12 +335,16 @@ let main argv =
         let specs = built |> List.map (fun (_, spec, _) -> spec)
         let project = Package.writeProject outDir info specs wav previewWav previewMs cover
         let outBase = Path.Combine(outDir, Path.GetFileNameWithoutExtension project + $"_v{version}")
-        let psarc = (Package.buildFromProject project outBase).GetAwaiter().GetResult()
+        let! psarc = Package.buildFromProject project outBase
         let reportPath = Path.Combine(outDir, "report.md")
         File.WriteAllLines(reportPath, [ $"# {info.Artist} - {info.Title}"; "" ] @ (report |> List.map (fun l -> "- " + l)))
         report |> List.iter (printfn "%s")
         printfn "Project:  %s" project
         printfn "PSARC:    %s" psarc
         printfn "Report:   %s" reportPath
-        0
-    | _ -> usage ()
+        return 0
+    | _ -> return usage ()
+  }
+
+[<EntryPoint>]
+let main argv = (run argv).GetAwaiter().GetResult()
