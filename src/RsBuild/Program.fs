@@ -3,47 +3,101 @@ module RsBuild.Program
 open System
 open System.IO
 
-/// Tab → Rocksmith XML with the given bar times (and the key shift that goes with them for the track:
-/// semitones the recording sounds above it, which the tuning follows). toneKeys: sound category → tone key;
+/// Bar times of the tab in the recording: start of each bar (and end of the last), end of each one, lines for the
+/// report and the key shift of the track (semitones the recording sounds above it, which the tuning follows).
+type Timing = AlphaTab.Model.Score -> int list -> int -> float[] * float[] * string list * int
+
+/// Writes the arrangement's tone changes from its sounds (bar, time in ms, category; the first is the base) and
+/// the tone key of each category. Sounds without a key are skipped. Returns the lines for the report and the keys
+/// used (the first one is the base); with a single key there are no changes to write.
+let private writeTones (arr: Rocksmith2014.XML.InstrumentalArrangement) (toneKeys: Map<string, string>) (sounds: (int * int * string) list) =
+    let segs =
+        sounds
+        |> List.choose (fun (bar, t, c) -> toneKeys.TryFind c |> Option.map (fun key -> bar, t, c, key))
+        // Two sounds with the same tone share a key: no change between them
+        |> List.fold (fun acc (bar, t, c, key) -> match acc with (_, _, _, cur) :: _ when cur = key -> acc | _ -> (bar, t, c, key) :: acc) []
+        |> List.rev
+    let keysUsed = segs |> List.map (fun (_, _, _, key) -> key) |> List.distinct
+    let notes =
+        if keysUsed.Length > 1 then
+            arr.Tones.BaseToneName <- keysUsed.Head
+            keysUsed |> List.iteri (fun i key -> arr.Tones.Names[i] <- key)
+            [ for bar, t, c, key in segs.Tail do
+                  arr.Tones.Changes.Add(Rocksmith2014.XML.ToneChange(key, t, byte (List.findIndex ((=) key) keysUsed)))
+                  yield $"Tone change at bar {bar + 1} ({t / 60000}:{float (t % 60000) / 1000.0:F1}): {key} (the tab says {c})" ]
+        else []
+    notes, keysUsed
+
+/// Phrases, checks and saves the arrangement. Returns the lines for the report: heading, notes, warnings and checks.
+let private saveArrangement (arr: Rocksmith2014.XML.InstrumentalArrangement) (outXml: string) (heading: string) (notes: string list) (warnings: string list) =
+    Rocksmith2014.XML.Processing.PhraseGenerator.generate arr
+    let issues = Rocksmith2014.XML.Processing.ArrangementChecker.checkInstrumental arr
+    arr.Save outXml
+    let lvl = arr.Levels[0]
+    [ $"{heading}: {lvl.Notes.Count} notes, {lvl.Chords.Count} chords ({arr.ChordTemplates.Count} templates), {lvl.Anchors.Count} anchors, {arr.Ebeats.Count} beats, {arr.PhraseIterations.Count} phrases"
+      yield! notes
+      yield! warnings |> List.map (fun w -> "WARNING: " + w)
+      yield! issues |> Seq.countBy (fun i -> i.IssueType.ToString()) |> Seq.map (fun (k, c) -> $"Checker: {k} x{c}") ]
+
+/// Tab → Rocksmith XML with the given bar times. toneKeys: sound category → tone key;
 /// if the track changes sound and there are tones for it, writes the tone changes. Returns the arrangement,
 /// the report lines and the tone keys used (the first one is the base).
-let tabToXml (tab: string) (track: int) (kind: ArrangementBuilder.ArrangementKind) (barTimes: AlphaTab.Model.Score -> int list -> int -> float[] * float[] * string list * int)
+let tabToXml (tab: string) (track: int) (kind: ArrangementBuilder.ArrangementKind) (barTimes: Timing)
              (songLengthMs: int) (outXml: string) (toneKeys: Map<string, string>) =
     let score = GpImport.load tab
     let times, ends, timingNotes, keyShift = barTimes score (GpImport.playbackOrder score) track
     // Fewer bar times than bars: the recording ends before the tab and the rest is left out
     let order = GpImport.playbackOrder score |> List.truncate (times.Length - 1)
     let r = ArrangementBuilder.build score track kind order times ends songLengthMs keyShift
-    let arr = r.Arrangement
-    let segs =
+    let sounds =
         GpImport.toneSegments score track order
-        |> List.choose (fun (k, tick, c) -> toneKeys.TryFind c |> Option.map (fun key -> k, tick, c, key))
-        // Two sounds with the same tone share a key: no change between them
-        |> List.fold (fun acc (k, tick, c, key) -> match acc with (_, _, _, cur) :: _ when cur = key -> acc | _ -> (k, tick, c, key) :: acc) []
-        |> List.rev
-    let keysUsed = segs |> List.map (fun (_, _, _, key) -> key) |> List.distinct
-    let toneNotes =
-        if keysUsed.Length > 1 then
-            arr.Tones.BaseToneName <- keysUsed.Head
-            keysUsed |> List.iteri (fun i key -> arr.Tones.Names[i] <- key)
-            [ for k, tick, c, key in segs.Tail do
-                  let barTicks = score.MasterBars[order[k]].CalculateDuration(false)
-                  let t = int (Math.Round(times[k] + (ends[k] - times[k]) * tick / barTicks))
-                  arr.Tones.Changes.Add(Rocksmith2014.XML.ToneChange(key, t, byte (List.findIndex ((=) key) keysUsed)))
-                  yield $"Tone change at bar {k + 1} ({t / 60000}:{float (t % 60000) / 1000.0:F1}): {key} (the tab says {c})" ]
-        else []
-    Rocksmith2014.XML.Processing.PhraseGenerator.generate arr
-    let issues = Rocksmith2014.XML.Processing.ArrangementChecker.checkInstrumental arr
-    arr.Save outXml
-    let lvl = arr.Levels[0]
+        |> List.map (fun (k, tick, c) ->
+            let barTicks = score.MasterBars[order[k]].CalculateDuration(false)
+            k, int (Math.Round(times[k] + (ends[k] - times[k]) * tick / barTicks)), c)
+    let toneNotes, keysUsed = writeTones r.Arrangement toneKeys sounds
+    let span = $"Bar 1 at {times[0] / 1000.0:F2} s, last bar ends at {times[times.Length - 1] / 1000.0:F2} s"
     let report =
-        [ $"{kind} = track {track} ({score.Tracks[track].Name}): {lvl.Notes.Count} notes, {lvl.Chords.Count} chords ({arr.ChordTemplates.Count} templates), {lvl.Anchors.Count} anchors, {arr.Ebeats.Count} beats, {arr.PhraseIterations.Count} phrases"
-          $"Bar 1 at {times[0] / 1000.0:F2} s, last bar ends at {times[times.Length - 1] / 1000.0:F2} s"
-          yield! timingNotes
-          yield! toneNotes
-          yield! r.Warnings |> List.map (fun w -> "WARNING: " + w)
-          yield! issues |> Seq.countBy (fun i -> i.IssueType.ToString()) |> Seq.map (fun (k, c) -> $"Checker: {k} x{c}") ]
-    score, arr, report, keysUsed
+        saveArrangement r.Arrangement outXml $"{kind} = track {track} ({score.Tracks[track].Name})"
+            (span :: timingNotes @ toneNotes) r.Warnings
+    score, r.Arrangement, report, keysUsed
+
+/// Like tabToXml, for the Combo arrangement: the lead track with another one in its rests (Combo.fs).
+/// Error: why there is no Combo to make.
+let comboToXml (tab: string) (lead: int) (other: int) (barTimes: Timing) (songLengthMs: int) (outXml: string) (toneKeys: Map<string, string>) =
+    let score = GpImport.load tab
+    let isGuitar t = t >= 0 && t < score.Tracks.Count && score.Tracks[t].Staves[0].StringTuning.Tunings.Count >= 6
+    match [ lead; other ] |> List.tryFind (isGuitar >> not) with
+    | Some t -> Error $"it needs two guitar tracks (6 strings or more), and track {t} is not one"
+    | None when lead = other -> Error $"it needs two different tracks (both are track {lead})"
+    | None ->
+    let times, ends, _, leadShift = barTimes score (GpImport.playbackOrder score) lead
+    let _, _, _, otherShift = barTimes score (GpImport.playbackOrder score) other
+    let order = GpImport.playbackOrder score |> List.truncate (times.Length - 1)
+    let source = Combo.source score order times ends
+    Combo.build (int (Math.Round times[0])) (source lead leadShift) (source other otherShift)
+    |> Result.map (fun combo ->
+        let r = ArrangementBuilder.assemble score ArrangementBuilder.Combo order times ends songLengthMs combo.Track
+        let toneNotes, keysUsed = writeTones r.Arrangement toneKeys combo.Tones
+        let report =
+            saveArrangement r.Arrangement outXml
+                $"Combo = track {lead} ({score.Tracks[lead].Name}) with track {other} ({score.Tracks[other].Name}) in its rests"
+                (combo.Notes @ toneNotes) r.Warnings
+        score, r.Arrangement, report, keysUsed)
+
+/// Milliseconds each guitar of the tab would play in the rests of the lead, at the written tempo.
+let private comboFills (tab: string) (lead: int) =
+    let score = GpImport.load tab
+    let order = GpImport.playbackOrder score
+    let times = ArrangementBuilder.barTimesFromTempo score order 0.0
+    let isGuitar (t: AlphaTab.Model.Track) = not t.IsPercussion && t.Staves[0].StringTuning.Tunings.Count >= 6
+    let source track = Combo.source score order times times[1..] track 0
+    let leadIsGuitar = lead >= 0 && lead < score.Tracks.Count && isGuitar score.Tracks[lead]
+    [ for t in score.Tracks do
+          let index = int t.Index
+          if leadIsGuitar && index <> lead && isGuitar t then
+              match Combo.build 0 (source lead) (source index) with
+              | Ok combo -> index, combo.FilledMs
+              | Error _ -> () ]
 
 /// --key value arguments
 let private parseArgs (args: string[]) =
@@ -59,9 +113,13 @@ let private usage () =
     eprintfn "  RsBuild inspect <tab>"
     eprintfn "  RsBuild timeline <tab> <out.json>"
     eprintfn "  RsBuild xml <tab> <track> <offset_ms> <length_ms> <out.xml>      (written tempo)"
-    eprintfn "  RsBuild build --tab T --lead N [--rhythm M] [--bass B] --bar-times J --wav W --out-dir D"
+    eprintfn "  RsBuild combo-xml <tab> <lead> <other> <offset_ms> <length_ms> <out.xml> [<bar_times.json>]"
+    eprintfn "                (the lead track with the other one in its rests; written tempo if there are no bar times)"
+    eprintfn "  RsBuild combo-fills <tab> <lead>        (track and ms it would play in the rests of the lead, one per line)"
+    eprintfn "  RsBuild build --tab T --lead N [--rhythm M] [--bass B] [--combo C] --bar-times J --wav W --out-dir D"
     eprintfn "                --artist A --title T [--album A] [--year Y] [--cover C] [--preview-ms P] [--tone J]"
-    eprintfn "                [--tones-lead \"clean=J|distortion=J\"] [--tones-rhythm ...]   (one tone per track sound)"
+    eprintfn "                [--tones-lead \"clean=J|distortion=J\"] [--tones-rhythm ...] [--tones-combo ...]   (one tone per track sound)"
+    eprintfn "                [--combo C]     (adds a Combo arrangement: the lead track, with track C in its rests)"
     eprintfn "                [--dlc-dir D]   (next version after those in D, in the title and file name)"
     eprintfn "                [--variant V]   (variant: goes in the title and key, coexists with the normal version)"
     eprintfn "                [--key-shift N] (semitones added to the tuning; default: the shift in the bar times, 0 keeps the tab's)"
@@ -71,6 +129,42 @@ let private usage () =
     eprintfn "  RsBuild unpack <file.psarc> <out_dir>      (extracts all files and lists them)"
     eprintfn "  RsBuild backing-track <tab> <out_without_extension>   (GP8: saves the embedded audio, prints its path)"
     2
+
+/// Bar times from the alignment's JSON. keyShift: fixes the shift instead of the one found (0: keep the tab's tuning).
+let private timingFromJson (barTimesJson: string) (fixedShift: int option) : Timing =
+    fun _ _ track ->
+        let times, ends, suspicious, cut, found, byTrack = Align.loadBarTimes barTimesJson
+        let keyShift = fixedShift |> Option.defaultValue (byTrack.TryFind track |> Option.defaultValue found)
+        let dropped =
+            match cut with
+            | Some c when c >= 2 && c <= ends.Length ->
+                [ $"ALIGNMENT: the recording ends before the tab: bars {c} to {ends.Length} left out (fade-out or a longer written ending)" ]
+            | _ -> []
+        let times, ends =
+            match cut with
+            | Some c when c >= 2 && c <= ends.Length -> times[.. c - 1], ends[.. c - 2]
+            | _ -> times, ends
+        let gaps =
+            [ for k in 0 .. ends.Length - 1 do
+                  if times[k + 1] - ends[k] > 1.0 then
+                      yield $"ALIGNMENT: {(times[k + 1] - ends[k]) / 1000.0:F1} s of audio not in the tab before bar {k + 2} (left without notes)" ]
+        let key =
+            if keyShift = 0 then []
+            else
+                let n = abs keyShift
+                [ $"""KEY: tuning moved {n} semitone{(if n > 1 then "s" else "")} {(if keyShift > 0 then "up" else "down")} to match the recording (same frets)""" ]
+        let notes =
+            key @ dropped @ gaps @
+            (if suspicious.IsEmpty then []
+             else [ $"ALIGNMENT: {suspicious.Length} bars with tempo >10%% off the median: " +
+                    (suspicious |> List.truncate 30 |> List.map (sprintf "b%d") |> String.concat ", ") ])
+        times, ends, notes, keyShift
+
+/// Bar times from the tempo written in the tab.
+let private timingFromTempo (offsetMs: float) : Timing =
+    fun score order _ ->
+        let t = ArrangementBuilder.barTimesFromTempo score order offsetMs
+        t, t[1..], [], 0
 
 [<EntryPoint>]
 let main argv =
@@ -106,11 +200,23 @@ let main argv =
         GpImport.exportTimeline (Path.GetFullPath tab) (Path.GetFullPath outJson)
         0
     | [| "xml"; tab; track; offsetMs; songLengthMs; outXml |] ->
-        let timing score order _ =
-            let t = ArrangementBuilder.barTimesFromTempo score order (float offsetMs)
-            t, t[1..], [], 0
-        let _, _, report, _ = tabToXml (Path.GetFullPath tab) (int track) ArrangementBuilder.Lead timing (int songLengthMs) (Path.GetFullPath outXml) Map.empty
+        let _, _, report, _ = tabToXml (Path.GetFullPath tab) (int track) ArrangementBuilder.Lead (timingFromTempo (float offsetMs)) (int songLengthMs) (Path.GetFullPath outXml) Map.empty
         report |> List.iter (printfn "%s")
+        0
+    | [| "combo-xml"; tab; lead; other; offsetMs; songLengthMs; outXml |]
+    | [| "combo-xml"; tab; lead; other; offsetMs; songLengthMs; outXml; _ |] ->
+        let timing = if argv.Length > 7 then timingFromJson (Path.GetFullPath argv[7]) None else timingFromTempo (float offsetMs)
+        // Each sound with its own name as the tone key
+        let keys = [ "auto"; "clean"; "acoustic"; "overdrive"; "distortion"; "fuzz" ] |> List.map (fun c -> c, c) |> Map.ofList
+        match comboToXml (Path.GetFullPath tab) (int lead) (int other) timing (int songLengthMs) (Path.GetFullPath outXml) keys with
+        | Ok(_, _, report, _) ->
+            report |> List.iter (printfn "%s")
+            0
+        | Error why ->
+            eprintfn "No Combo: %s" why
+            1
+    | [| "combo-fills"; tab; lead |] ->
+        for track, ms in comboFills (Path.GetFullPath tab) (int lead) do printfn "%d %d" track ms
         0
     | [| "tones"; dlcDir; outDir |] ->
         let psarcs = Directory.EnumerateFiles(Path.GetFullPath dlcDir, "*_p.psarc", SearchOption.AllDirectories)
@@ -142,34 +248,8 @@ let main argv =
             use r = new NAudio.Wave.WaveFileReader(wav)
             int r.TotalTime.TotalMilliseconds
         let barTimesJson = Path.GetFullPath(req "bar-times")
-        let timing _ _ (track: int) =
-            let times, ends, suspicious, cut, found, byTrack = Align.loadBarTimes barTimesJson
-            // --key-shift overrides the shift found by the alignment (0: keep the tab's tuning)
-            let keyShift = a.TryFind "key-shift" |> Option.map int |> Option.defaultValue (byTrack.TryFind track |> Option.defaultValue found)
-            let dropped =
-                match cut with
-                | Some c when c >= 2 && c <= ends.Length ->
-                    [ $"ALIGNMENT: the recording ends before the tab: bars {c} to {ends.Length} left out (fade-out or a longer written ending)" ]
-                | _ -> []
-            let times, ends =
-                match cut with
-                | Some c when c >= 2 && c <= ends.Length -> times[.. c - 1], ends[.. c - 2]
-                | _ -> times, ends
-            let gaps =
-                [ for k in 0 .. ends.Length - 1 do
-                      if times[k + 1] - ends[k] > 1.0 then
-                          yield $"ALIGNMENT: {(times[k + 1] - ends[k]) / 1000.0:F1} s of audio not in the tab before bar {k + 2} (left without notes)" ]
-            let key =
-                if keyShift = 0 then []
-                else
-                    let n = abs keyShift
-                    [ $"""KEY: tuning moved {n} semitone{(if n > 1 then "s" else "")} {(if keyShift > 0 then "up" else "down")} to match the recording (same frets)""" ]
-            let notes =
-                key @ dropped @ gaps @
-                (if suspicious.IsEmpty then []
-                 else [ $"ALIGNMENT: {suspicious.Length} bars with tempo >10%% off the median: " +
-                        (suspicious |> List.truncate 30 |> List.map (sprintf "b%d") |> String.concat ", ") ])
-            times, ends, notes, keyShift
+        let fixedShift = a.TryFind "key-shift" |> Option.map int
+        let timing = timingFromJson barTimesJson fixedShift
         let tab = Path.GetFullPath(req "tab")
         let parts =
             [ yield ArrangementBuilder.Lead, int (req "lead")
@@ -189,7 +269,9 @@ let main argv =
             | Some spec ->
                 spec.Split('|') |> Array.choose (fun e -> match e.Split('=', 2) with [| c; f |] -> Some(c, Path.GetFullPath f) | _ -> None)
                 |> Map.ofArray
-        let built =
+        let combo = a.TryFind "combo" |> Option.map int
+        let parts = parts @ (match combo with Some _ -> [ ArrangementBuilder.Combo, int (req "lead") ] | None -> [])
+        let made =
             parts |> List.map (fun (kind, track) ->
                 let name = (string kind).ToLowerInvariant()
                 let xml = Path.Combine(outDir, $"arr_{name}_RS2.xml")
@@ -198,22 +280,35 @@ let main argv =
                 let keyOf (c: string) =
                     let first = files |> Map.toList |> List.find (fun (_, f) -> f = files[c]) |> fst
                     $"{name}_{first}"
-                let score, arr, report, keysUsed = tabToXml tab track kind timing songLengthMs xml (files |> Map.map (fun c _ -> keyOf c))
-                // Single sound: the --tone tone (or its category's, if given) with the usual key
-                let tones =
-                    if keysUsed.Length > 1 then
-                        keysUsed |> List.map (fun key -> key, files[key.Substring(name.Length + 1)])
-                    else
-                        let single = keysUsed |> List.tryHead |> Option.bind (fun key -> files.TryFind(key.Substring(name.Length + 1)))
-                        match kind with
-                        | ArrangementBuilder.Bass -> [ "bass", Option.defaultValue defaultBassTone single ]
-                        | _ -> [ "guitar", Option.defaultValue defaultTone single ]
-                score,
-                { Package.Xml = xml; Package.Kind = kind; Package.Tuning = arr.MetaData.Tuning.Strings; Package.Tones = tones
-                  Package.BassPicked = arr.MetaData.ArrangementProperties.BassPick },
-                report)
+                let keys = files |> Map.map (fun c _ -> keyOf c)
+                let result =
+                    match kind, combo with
+                    | ArrangementBuilder.Combo, Some other ->
+                        // With a fixed shift the tab's tuning stays, but its two tracks must still sound in the same key
+                        let shiftOf t = let _, _, _, shift = timingFromJson barTimesJson None null [] t in shift
+                        let timing score order t =
+                            let times, ends, notes, shift = timing score order t
+                            times, ends, notes, (if fixedShift.IsSome then shift + shiftOf t - shiftOf track else shift)
+                        // An extra: whatever goes wrong with it, the song is made without it
+                        try comboToXml tab track other timing songLengthMs xml keys
+                        with e -> Error $"it could not be made ({e.Message})"
+                    | _ -> Ok(tabToXml tab track kind timing songLengthMs xml keys)
+                result |> Result.map (fun (score, arr, report, keysUsed) ->
+                    let fileOf (key: string) = files[key.Substring(name.Length + 1)]
+                    let tones =
+                        match keysUsed, kind with
+                        | [], ArrangementBuilder.Bass -> [ "bass", defaultBassTone ]
+                        // No sound of its own: the --tone tone
+                        | [], _ -> [ "guitar", defaultTone ]
+                        | keys, _ -> keys |> List.map (fun key -> key, fileOf key)
+                    score,
+                    { Package.Xml = xml; Package.Kind = kind; Package.Tuning = arr.MetaData.Tuning.Strings; Package.Tones = tones
+                      Package.BassPicked = arr.MetaData.ArrangementProperties.BassPick },
+                    report))
+        let built = made |> List.choose (function Ok b -> Some b | Error _ -> None)
+        let notMade = made |> List.choose (function Error why -> Some $"WARNING: Combo left out: {why}" | Ok _ -> None)
         let score, _, _ = List.head built
-        let report = built |> List.collect (fun (_, _, r) -> r)
+        let report = (built |> List.collect (fun (_, _, r) -> r)) @ notMade
         let info =
             { Package.Artist = opt "artist" score.Artist
               Package.Title = opt "title" score.Title

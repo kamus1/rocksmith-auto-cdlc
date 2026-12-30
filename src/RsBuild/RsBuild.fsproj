@@ -12,6 +12,7 @@
     <Compile Include="GpImport.fs" />
     <Compile Include="Align.fs" />
     <Compile Include="ArrangementBuilder.fs" />
+    <Compile Include="Combo.fs" />
     <Compile Include="Tones.fs" />
     <Compile Include="Package.fs" />
     <Compile Include="Program.fs" />

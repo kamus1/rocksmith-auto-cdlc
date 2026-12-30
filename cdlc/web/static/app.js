@@ -170,6 +170,13 @@ function renderSetup(r) {
   $("#tracks tbody").replaceChildren(...rows);
   document.querySelector('input[name=rhythm][value=none]').checked = auto.rhythm == null;
   document.querySelector('input[name=bass][value=none]').checked = auto.bass == null;
+  // The Combo needs a second guitar in the tab
+  const guitars = info.tracks.filter((t) => !t.is_percussion && t.bars_with_notes > 0 && t.strings >= 6);
+  $("#m-combo-with").replaceChildren(el("option", { value: "auto" }, "Automatic: the one that fills the rests best"),
+    ...guitars.map((t) => el("option", { value: t.index }, t.name || `Track ${t.index + 1}`)));
+  $("#m-combo").checked = false;
+  $("#m-combo").disabled = guitars.length < 2;
+  $("#combo-with").hidden = true;
   $("#m-artist").value = info.artist || "";
   $("#m-title").value = info.title || "";
   $("#m-album").value = info.album || "";
@@ -177,6 +184,8 @@ function renderSetup(r) {
   $("#m-variant").value = "";
   $("#setup").hidden = false;
 }
+
+$("#m-combo").addEventListener("change", (e) => { $("#combo-with").hidden = !e.target.checked; });
 
 async function loadTones() {
   try {
@@ -239,6 +248,7 @@ $("#btn-build").addEventListener("click", async () => {
   fd.append("rhythm", document.querySelector("input[name=rhythm]:checked")?.value ?? "none");
   fd.append("bass", document.querySelector("input[name=bass]:checked")?.value ?? "none");
   for (const k of ["artist", "title", "album", "year", "tone", "variant"]) fd.append(k, $(`#m-${k}`).value);
+  fd.append("combo", $("#m-combo").checked ? $("#m-combo-with").value : "none");
   fd.append("deploy", $("#m-deploy").checked);
   fd.append("lookup", $("#m-lookup").checked);
   const cover = $("#m-cover").files[0];

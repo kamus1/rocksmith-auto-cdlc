@@ -18,6 +18,7 @@
 
 - **Syncs the tab to the recording**, bar by bar, following its tempo changes.
 - **Makes Lead, Rhythm and Bass**, with dynamic difficulty. It picks the tracks and you can change them.
+- **Can add a Combo**: the lead guitar, with another one while the lead rests.
 - **Picks the tones** from the CDLC you already have installed, and follows the sound changes in the tab.
 - **Fills in the album, year and cover** if they are missing.
 - **Copies the song to the game**, with a report of the bars worth checking.
@@ -102,9 +103,28 @@ The **My songs** tab keeps everything you have generated, so you can open its re
 
 ```
 .\cdlc build --audio song.mp3 --tab song.gp
+.\cdlc build --audio song.mp3 --tab song.gp --combo     # with a Combo arrangement (below)
 .\cdlc inspect --tab song.gp     # list the tab's tracks
 .\cdlc tones                     # build a tone library from your installed CDLC
 ```
+
+### Combo arrangement
+
+For playing alone without stopping when the lead guitar does. Turn on **Add a Combo arrangement** in the web app, or use `--combo`. The song then has one more arrangement, next to Lead, Rhythm and Bass. The game does not call it Combo: look for the alternate lead in the song's other arrangements.
+
+| In the song | What the Combo has you play |
+|---|---|
+| The lead guitar plays | The lead, even if the rhythm guitar plays too |
+| The lead rests for 1.5 s or more | The other guitar, until just before the lead comes back |
+| The lead rests for less, or the other guitar has only a few notes there | Nothing: it is not worth changing parts |
+
+- The two parts never overlap, and each one keeps its own tone.
+- There is time to move the hand: the farther apart the two parts are on the neck, the more.
+- If the two guitars are tuned differently, the notes move on the neck to sound the same. The report says so.
+- The second guitar is the one with most to play in those rests, or the Rhythm one if it is close. You can pick another in the web app, or with `--combo N`.
+- If the riff matters more to you than the lead lines, choose the rhythm track as Lead and the lead one as Rhythm.
+
+The idea comes from [kein194's fork](https://github.com/kein194/rsac-lamecombine).
 
 ### Special tabs
 

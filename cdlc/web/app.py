@@ -247,8 +247,9 @@ def inspect(tab: UploadFile = File(...)):
 def build(upload_id: str = Form(...), audio: UploadFile = File(...), lead: str = Form(""),
           rhythm: str = Form("auto"), bass: str = Form("auto"), tone: str = Form(""), artist: str = Form(""), title: str = Form(""),
           album: str = Form(""), year: str = Form(""), deploy: bool = Form(True), lookup: bool = Form(True),
-          variant: str = Form(""), cover: UploadFile | None = File(None)):
-    """Starts the build. rhythm, bass: "auto", "none" or the track index. Empty lead: automatic."""
+          variant: str = Form(""), combo: str = Form("none"), cover: UploadFile | None = File(None)):
+    """Starts the build. rhythm, bass, combo: "auto", "none" or the track index. Empty lead: automatic.
+    combo: also a Combo arrangement, the Lead track with that one in its rests."""
     folder = _upload_dir(upload_id)
     tab = folder / json.loads((folder / "tab.json").read_text(encoding="utf-8"))["file"]
     audio_path = _save_upload(audio, folder)
@@ -263,6 +264,7 @@ def build(upload_id: str = Form(...), audio: UploadFile = File(...), lead: str =
             no_rhythm=rhythm == "none",
             bass=int(bass) if bass not in ("auto", "none", "") else None,
             no_bass=bass == "none",
+            combo=combo not in ("none", ""), combo_with=int(combo) if combo not in ("auto", "none", "") else None,
             artist=artist.strip() or None, title=title.strip() or None, album=album.strip() or None,
             year=int(year) if year.strip() else None, cover=str(cover_path) if cover_path else None,
             tone=tone or None, deploy=deploy, lookup=lookup, variant=variant.strip() or None)
