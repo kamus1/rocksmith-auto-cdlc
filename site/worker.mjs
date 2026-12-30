@@ -8,7 +8,7 @@ import createEncoder from "./encoder/encode.mjs";
 const ROOT = "/cdlc-app";       // cdlc/, assets/ and build/, in .NET's file system; Python sees the same one
 
 // The first ones are Pyodide's own; build.sh downloads them all
-const PACKAGES = ["scikit-learn", "soundfile", "soxr", "msgpack", "decorator", "lazy-loader", "typing-extensions",
+const PACKAGES = ["scikit-learn", "soxr", "msgpack", "decorator", "lazy-loader", "typing-extensions",
   new URL("./pyodide/librosa-1.0.0-py3-none-any.whl", import.meta.url).href];
 
 const loadRsBuild = async () => {

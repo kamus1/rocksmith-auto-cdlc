@@ -22,7 +22,7 @@ FILES = {
     PYODIDE + "python_stdlib.zip": "2bd3394a145bfbbe5bbc9d9d6ab9136abbb986c6fef6c142b3a2962227aa5c28",
     "https://files.pythonhosted.org/packages/96/14/0b2e4cc8017796dc8f69de740708601832c1e8d5377166eedb4db0a92264/librosa-1.0.0-py3-none-any.whl": "5910a6c0e1b2e494b92758c1615a7acbd0515a2315e138927ba2982f2af88857",
 }
-PACKAGES = ["scikit-learn", "soundfile", "soxr", "msgpack", "decorator", "lazy-loader", "typing-extensions"]   # worker.mjs
+PACKAGES = ["scikit-learn", "soxr", "msgpack", "decorator", "lazy-loader", "typing-extensions"]   # worker.mjs
 
 def fetch(url, sha256):
     path = folder / url.rsplit("/", 1)[-1]
@@ -76,4 +76,6 @@ with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as z:
     for path in (root / "site" / "py").rglob("*.py"):
         z.write(path, path.relative_to(root / "site"))
 PY
+# What the page includes that others made
+python3 -I "$ROOT/site/licenses.py" "$OUT"
 du -sh "$OUT"

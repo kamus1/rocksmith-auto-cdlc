@@ -47,5 +47,11 @@ if (folder.supported) {
   $("#m-deploy").closest(".switch").style.display = "none";          // .switch has a display: hidden does nothing
 }
 
+const link = (href, text) => element("a", { href, target: "_blank" }, text);      // another tab: a song may be on its way here
+$("main").append(element("footer", { className: "muted small" }, link("https://github.com/kamus1/rocksmith-auto-cdlc", "Source code"),
+  " · ", link("./licenses.html", "Licenses"), " · Use audio you own. Not affiliated with Ubisoft."));
+$("main > footer").style.marginTop = "32px";
+$("main > footer").querySelectorAll("a").forEach(a => { a.style.color = "inherit"; });
+
 // A plain script, as in the local version: its functions are global
 document.body.append(element("script", { src: "./app.js" }));
