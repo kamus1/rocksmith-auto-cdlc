@@ -86,7 +86,7 @@ function mountFile(fs, path, file) {
 }
 
 async function load() {
-  if (!("Suspending" in WebAssembly)) throw new Error("This browser cannot make songs: it has no JSPI (WebAssembly.Suspending). Use Chrome or Edge 137 or later.");
+  if (!("Suspending" in WebAssembly)) throw new Error("This browser cannot make songs: it has no JSPI (WebAssembly.Suspending). Use a recent Chrome, Edge or Firefox.");
   const [rsbuild, python, source] = await Promise.all([
     loadRsBuild(), loadPython(), fetch("./cdlc.zip").then(r => r.arrayBuffer())]);
   const { fs } = rsbuild;

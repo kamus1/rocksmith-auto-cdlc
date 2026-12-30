@@ -41,9 +41,10 @@ if (folder.supported) {
   gameCard.append(element("div", { className: "inline-form" }, choose, forget));
   show();
 } else {
-  gameText.textContent = "This browser does not let a page write in a folder: download each song and move it to the Rocksmith 2014 dlc folder.";
+  gameText.textContent = "This browser does not let a page write in a folder (Chrome and Edge do). Download each song into the Rocksmith 2014 dlc folder: "
+    + "if the browser asks where to save it, choose that folder; otherwise move it there.";
   $("#m-deploy").checked = false;
-  $("#m-deploy").closest(".switch").hidden = true;
+  $("#m-deploy").closest(".switch").style.display = "none";          // .switch has a display: hidden does nothing
 }
 
 // A plain script, as in the local version: its functions are global

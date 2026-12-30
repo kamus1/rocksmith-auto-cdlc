@@ -329,7 +329,7 @@ function followBuild(jobId) {
       showResult(true,
         el("strong", {}, `${r.meta.artist} — ${r.meta.title}${r.version ? ` (v${r.version})` : ""} ready`),
         el("span", {}, r.deployed ? "Copied to the game. Go back to the Rocksmith title screen to load it."
-          : backend ? "Download it and put it in the game's dlc folder." : `Not copied to the game: ${r.psarc}`),
+          : backend ? "Download it into the game's dlc folder and delete there its previous version, if there is one." : `Not copied to the game: ${r.psarc}`),
         backend ? el("div", {}, el("button", { class: "btn sm", onclick: () => backend.download(r.name) }, "Download .psarc")) : null,
         el("span", { class: "muted small" }, `${r.tracks} · Tone: ${r.tone}`),
         warningList(r.warnings));

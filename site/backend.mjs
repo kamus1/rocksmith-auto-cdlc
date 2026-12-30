@@ -33,8 +33,9 @@ function start(kind, work) {
   return { job_id: own.id };
 }
 
-/** The versions made so far, in the game and here: the next package takes the one after them. */
-const knownVersions = async () => [...await folder.packages() ?? [], ...(await songs.all()).flatMap(s => [s.psarc, s.deployed ?? []].flat())];
+/** The versions made so far, in the game and here: the next package takes the one after them. Without a folder chosen,
+ *  the game's are the ones seen when its tones were scanned. */
+const knownVersions = async () => [...await folder.packages() ?? (await settings.get("tones"))?.packages ?? [], ...(await songs.all()).flatMap(s => [s.psarc, s.deployed ?? []].flat())];
 
 const blobs = files => Object.fromEntries(Object.entries(files).map(([path, data]) => [path, new Blob([data])]));
 const baseName = path => path.split("/").pop();
@@ -149,7 +150,7 @@ async function scanTones() {
     try {
       const { files: [zip], total, categories, log } = await tools.call("tones", { files }).then(r => ({ ...r, files: Object.values(r.files) }));
       emit({ type: "log", line: log });
-      await settings.put("tones", { zip: new Blob([zip]), total, categories });
+      await settings.put("tones", { zip: new Blob([zip]), total, categories, packages: files.map(f => f.name) });
       return { total };
     } finally {
       tools.stop();
@@ -165,7 +166,7 @@ const tones = async () => {
 async function status() {
   const { total } = await tones(), memory = navigator.deviceMemory;          // in GB; only Chrome and Edge say it
   return { busy_job: null, checks: [
-    { key: "browser", ok: "Suspending" in WebAssembly, value: "can make songs", help: "This browser cannot make songs yet. Use Chrome or Edge 137 or later." },
+    { key: "browser", ok: "Suspending" in WebAssembly, value: "can make songs", help: "This browser cannot make songs. Use a recent Chrome, Edge or Firefox." },
     { key: "memory", ok: !(memory < 4), value: "a song takes 1 to 2.5 GB while it is made", help: `This device has ${memory} GB and a song takes 1 to 2.5 GB while it is made.` },
     { key: "dlc", ok: true, value: folder.name() ?? "none chosen: the songs are downloaded" },
     { key: "tones", ok: total > 0, value: total, help: "None yet: a generic tone is used." }] };
