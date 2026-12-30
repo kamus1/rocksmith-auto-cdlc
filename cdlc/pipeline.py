@@ -50,6 +50,7 @@ def dlc_dir() -> Path:
     return Path(load_config().get("dlc_dir") or DEFAULT_DLC_DIR)
 WINGET_LINKS = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links"
 TONES_DIR = ROOT / "build" / "tones"
+DEFAULT_TONE = ROOT / "assets" / "tones" / "lead_default.json"      # RsBuild's, when there is no --tone
 STEPS = 5                                            # steps numbered 0..STEPS
 
 
@@ -364,6 +365,74 @@ def choose_tracks(info: dict) -> tuple[int, int | None, str]:
     return lead["index"], (rhythm["index"] if rhythm else None), desc
 
 
+def combo_fills(tab: Path, lead: int) -> dict[int, int]:
+    """Milliseconds each of the other guitars of the tab would play in the rests of the lead."""
+    return {int(t): int(ms) for t, ms in (line.split() for line in rsbuild("combo-fills", str(tab), str(lead)).splitlines())}
+
+
+def choose_combo(info: dict, lead: int, rhythm: int | None, wanted: int | None, fills: dict[int, int]) -> int | None:
+    """The track that plays in the rests of the lead in the Combo arrangement: the one asked for, else the guitar
+    that fills the most (combo_fills), or the Rhythm one if it fills nearly as much. None: no guitar does."""
+    tracks = {t["index"]: t for t in info["tracks"]}
+    if lead not in tracks:
+        raise PipelineError(f"The tab has no track {lead}.")
+    if tracks[lead]["strings"] < 6:
+        raise PipelineError(f"The Combo arrangement needs a guitar as Lead, and track {lead} ({tracks[lead]['name']}) is not one.")
+    if wanted is not None:
+        t = tracks.get(wanted)
+        if t is None or t["strings"] < 6 or t["is_percussion"] or t["bars_with_notes"] == 0:
+            raise PipelineError(f"Track {wanted} cannot be used for the Combo arrangement: it is not a guitar track with notes.")
+        if wanted == lead:
+            raise PipelineError(f"The Combo arrangement needs two different tracks (both are track {lead}).")
+        return wanted
+    # The Rhythm track counts whatever its name says: it was chosen as a guitar
+    guitars = {i: ms for i, ms in fills.items() if i == rhythm or not (
+        NOT_GUITAR.search(tracks[i]["name"]) or BASS_NAME.search(tracks[i]["name"]) or 32 <= tracks[i]["program"] <= 39)}
+    if not guitars:
+        return None
+    best = max(guitars, key=lambda i: guitars[i])
+    return rhythm if guitars.get(rhythm, 0) >= 0.8 * guitars[best] else best
+
+
+def combo_tones(lead: dict, other: dict, lead_tones: dict[str, Path], lead_tone: Path | None, other_tones: dict[str, Path],
+                artist: str | None, title: str | None) -> dict[str, tuple[Path, str]]:
+    """One tone per sound of the two tracks of a Combo. The lead keeps those of its own arrangement: lead_tones
+    if it changes sound, else lead_tone (None: the default one). The other guitar's sounds that the lead does not
+    have come from its arrangement (other_tones), if it has one with tone changes, or from the library: the song of
+    the lead's tone, the same song, the same artist, any song. Empty: a single tone for everything."""
+    index_path = TONES_DIR / "index.json"
+    if not index_path.exists():
+        return {}
+    own = lead_tones or {c: lead_tone or DEFAULT_TONE for c in lead.get("tone_categories") or ["auto"]}
+    chosen = {c: (path, "as in Lead") for c, path in own.items()}
+    entries = [e for e in json.loads(index_path.read_text(encoding="utf-8")) if e["Arrangement"] != "Bass"]
+    norm = lambda s: re.sub(r"[^a-z0-9]", "", (s or "").lower())
+    lead_files = {Path(path).name for path in own.values()}
+    sources = [("same song as the lead's tone", {e["Song"] for e in entries if e["File"] in lead_files}),
+               ("same song", {e["Song"] for e in entries if artist and title and norm(e["Song"]) == norm(f"{artist} - {title}")}),
+               ("same artist", {e["Song"] for e in entries if artist and norm(e["Song"].split(" - ")[0]) == norm(artist)})]
+
+    def find(sound: str) -> tuple[Path, str] | None:
+        # The exact sound close by, one like it close by (never a tone the lead already uses), the exact one anywhere
+        for cands, places in (([sound], sources), (CATEGORY_FALLBACK.get(sound, []), sources),
+                              ([sound], [("another song", {e["Song"] for e in entries})])):
+            for cand in cands:
+                for label, songs in places:
+                    hits = [e for e in entries if e["Song"] in songs and e["Descriptors"] in TONE_CATEGORIES[cand] and e["File"] not in lead_files]
+                    if hits:
+                        e = min(hits, key=lambda e: (e["Descriptors"] != TONE_CATEGORIES[cand][0], e["Arrangement"] != "Lead", e["File"]))
+                        return TONES_DIR / e["File"], f"{label}: {e['Song']} / {e['Name']} ({e['Descriptors']})" + (f", instead of {sound}" if cand != sound else "")
+        return None
+
+    for c in other.get("tone_categories", []):
+        if c in chosen or c not in TONE_CATEGORIES:
+            continue
+        found = (other_tones[c], "as in Rhythm") if c in other_tones else find(c)
+        if found:
+            chosen[c] = found
+    return chosen if len({str(path) for path, _desc in chosen.values()}) > 1 else {}
+
+
 def lookup_song(artist: str, title: str, on_log: Callable[[str], None] = print) -> dict:
     """Looks up album, year and cover in the public iTunes API. Returns {} if nothing is found."""
     import urllib.parse
@@ -508,12 +577,13 @@ COMMON_FRETS = 22                   # many guitars have 21 or 22 frets; Rocksmit
 
 def high_fret_notes(pkg: Path, bar_times_ms: list[float]) -> list[str]:
     """Notes above fret COMMON_FRETS in the generated arrangements: a possible tab error
-    (or a note many guitars cannot play). One line per arrangement with bar and minute."""
+    (or a note many guitars cannot play). One line per arrangement with bar and minute.
+    The Combo only counts for those that are not in Lead or Rhythm."""
     import bisect
     import xml.etree.ElementTree as ET
 
-    out = []
-    for xml in sorted(pkg.glob("arr_*_RS2.xml")):
+    out, seen = [], set()
+    for xml in sorted(pkg.glob("arr_*_RS2.xml"), key=lambda p: ("combo" in p.name, p.name)):
         root = ET.parse(xml).getroot()
         found = []
         for level in root.find("levels"):
@@ -521,7 +591,8 @@ def high_fret_notes(pkg: Path, bar_times_ms: list[float]) -> list[str]:
                 found.append((float(n.get("time")), int(n.get("fret"))))
             for c in level.find("chords"):
                 found += [(float(c.get("time")), int(cn.get("fret"))) for cn in c.findall("chordNote")]
-        found = sorted({(t, f) for t, f in found if f > COMMON_FRETS})
+        found = sorted({(t, f) for t, f in found if f > COMMON_FRETS} - (seen if "combo" in xml.name else set()))
+        seen.update(found)
         if found:
             where = [f"fret {f} in bar {bisect.bisect_right(bar_times_ms, t * 1000)} "
                      f"({int(t // 60)}:{t % 60:04.1f})" for t, f in found[:8]]
@@ -541,6 +612,8 @@ class BuildOptions:
     no_rhythm: bool = False
     bass: int | None = None             # None: automatic (unless no_bass)
     no_bass: bool = False
+    combo: bool = False                 # also a Combo arrangement: the Lead track, with another one in its rests
+    combo_with: int | None = None       # that other track; None: the guitar that fills those rests best (choose_combo)
     artist: str | None = None
     title: str | None = None
     album: str | None = None
@@ -618,6 +691,16 @@ def build_song(opts: BuildOptions, on_step: Callable[[int, str], None] = lambda 
         bass, bass_name = choose_bass(info, {lead} | ({rhythm} if rhythm is not None else set()))
         if bass is not None:
             tracks_desc += f", Bass = {bass_name}"
+    combo, combo_desc, combo_warning = None, "", None
+    if opts.combo or opts.combo_with is not None:
+        combo = choose_combo(info, lead, rhythm, opts.combo_with, combo_fills(tab, lead) if opts.combo_with is None else {})
+        if combo is None:
+            combo_warning = "Combo left out: no other guitar of the tab has enough to play while the lead rests."
+            on_log(f"WARNING: {combo_warning}")
+    if combo is not None:
+        names = {t["index"]: t["name"] or f"track {t['index']}" for t in info["tracks"]}
+        combo_desc = f", Combo = {names[lead]} with {names[combo]} in its rests"
+        tracks_desc += combo_desc
     # Tab and audio of different songs (the alignment would still produce something): warn early
     name_warning = None
     if audio_in is not None and info["title"] and names_differ(info["artist"], info["title"], audio_in):
@@ -654,7 +737,7 @@ def build_song(opts: BuildOptions, on_step: Callable[[int, str], None] = lambda 
     on_step(2, "Tab timeline")
     log_lines(rsbuild("timeline", str(tab), str(out / "timeline.json")))
 
-    warnings = [name_warning] if name_warning else []
+    warnings = [w for w in (name_warning, combo_warning) if w]
     sync_offset = None
     step3_shown = False
     if opts.timing != "align" and n_sync >= (1 if opts.timing == "sync-points" else 2) and has_backing:
@@ -733,7 +816,7 @@ def build_song(opts: BuildOptions, on_step: Callable[[int, str], None] = lambda 
         warnings.append("Bars that may be off (the audio fits them as well a beat or more away): "
                         + ", ".join(f"b{a}–{b}" for a, b in doubtful[:8]) + ("…" if len(doubtful) > 8 else "") + ".")
     for w in warnings:
-        if w is not name_warning:                   # already shown before the alignment
+        if w not in (name_warning, combo_warning):  # already shown before the alignment
             on_log(f"WARNING: {w}")
 
     lead_program = next((t["program"] for t in info["tracks"] if t["index"] == lead), None)
@@ -741,7 +824,7 @@ def build_song(opts: BuildOptions, on_step: Callable[[int, str], None] = lambda 
     # Tracks that change sound (instrument or tab texts): one tone per sound, unless a specific tone
     # was requested
     per_track_tones: dict[str, dict[str, Path]] = {}
-    tone_lines = []
+    tone_lines, combo_tone_lines = [], []
     for kind, idx in (("lead", lead), ("rhythm", rhythm)):
         track = next((t for t in info["tracks"] if t["index"] == idx), None) if idx is not None else None
         cats = (track or {}).get("tone_categories", [])
@@ -751,17 +834,26 @@ def build_song(opts: BuildOptions, on_step: Callable[[int, str], None] = lambda 
         if len(chosen) >= 2:
             per_track_tones[kind] = {c: path for c, (path, _desc) in chosen.items()}
             tone_lines += [f"{kind.capitalize()}, {c}: {desc}" for c, (_path, desc) in chosen.items()]
-    if per_track_tones:
-        tone_desc += "; with tone changes: " + "; ".join(tone_lines)
-    bass_tone = None
-    if bass is not None:
-        bass_tone, bass_desc = resolve_bass_tone(meta["artist"], meta["title"])
-        tone_desc += f"; bass: {bass_desc}"
+    if combo is not None and not opts.tone:
+        by_index = {t["index"]: t for t in info["tracks"]}
+        chosen = combo_tones(by_index[lead], by_index[combo], per_track_tones.get("lead", {}), tone_path,
+                             per_track_tones.get("rhythm", {}) if combo == rhythm else {}, meta["artist"], meta["title"])
+        if chosen:
+            per_track_tones["combo"] = {c: path for c, (path, _desc) in chosen.items()}
+            combo_tone_lines = [f"Combo, {c}: {desc}" for c, (_path, desc) in chosen.items()]
+            tone_lines += combo_tone_lines
+    bass_tone, bass_desc = resolve_bass_tone(meta["artist"], meta["title"]) if bass is not None else (None, "")
+    describe = lambda base, lines: (base + ("; with tone changes: " + "; ".join(lines) if lines else "")
+                                    + (f"; bass: {bass_desc}" if bass_desc else ""))
+    tone_desc_without_combo = describe(tone_desc, [line for line in tone_lines if line not in combo_tone_lines])
+    tone_desc = describe(tone_desc, tone_lines)
     on_step(4, f"XML, audio and packaging — tone: {tone_desc}")
     args = ["build", "--tab", str(tab), "--lead", str(lead), "--bar-times", str(out / "bar_times.json"),
             "--wav", str(wav), "--out-dir", str(out / "pkg")]
     if rhythm is not None:
         args += ["--rhythm", str(rhythm)]
+    if combo is not None:
+        args += ["--combo", str(combo)]
     if bass is not None:
         args += ["--bass", str(bass)]
         if bass_tone:
@@ -789,6 +881,16 @@ def build_song(opts: BuildOptions, on_step: Callable[[int, str], None] = lambda 
         raise PipelineError("RsBuild did not report the generated .psarc", log)
     psarc = Path(m.group(1).strip())
 
+    combo_notes = [line.removeprefix("WARNING: ") for line in log.splitlines() if line.startswith("WARNING: Combo")]
+    warnings += combo_notes
+    if any(line.startswith("Combo left out") for line in combo_notes):
+        tracks_desc = tracks_desc.replace(combo_desc, "")
+        combo, tone_desc = None, tone_desc_without_combo
+    # Arrangements of an earlier build of the song that this one does not have
+    made = {"lead"} | {kind for kind, track in (("rhythm", rhythm), ("bass", bass), ("combo", combo)) if track is not None}
+    for old in (out / "pkg").glob("arr_*_RS2.xml"):
+        if old.stem.removeprefix("arr_").removesuffix("_RS2") not in made:
+            old.unlink()
     high = high_fret_notes(out / "pkg", r["bar_times_ms"])
     for line in high:
         on_log(f"WARNING: {line}")

@@ -111,6 +111,7 @@ input[type=file]::file-selector-button { font: inherit; font-size: 13px; height:
 
 /* Switches */
 .switch { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; cursor: pointer; }
+.switch:has(input:disabled) { opacity: .5; cursor: default; }
 .switch + .switch { border-top: 1px solid var(--border); }
 .switch input { position: absolute; opacity: 0; pointer-events: none; }
 .switch .track { width: 34px; height: 20px; border-radius: 999px; background: var(--border-strong); position: relative; flex: none; margin-top: 2px; transition: background .15s; }

@@ -90,7 +90,7 @@ let private sortable (s: string) =
     JsonObject([ Collections.Generic.KeyValuePair<string, JsonNode>("Value", JsonValue.Create s)
                  Collections.Generic.KeyValuePair<string, JsonNode>("SortValue", JsonValue.Create sortValue) ])
 
-/// One arrangement for the project: XML, kind (Lead/Rhythm), tuning and tones (key, tone .json file;
+/// One arrangement for the project: XML, kind (Lead, Rhythm…), tuning and tones (key, tone .json file;
 /// the first is the base). With more than one, the XML carries the tone changes with those keys.
 type ArrangementSpec =
     { Xml: string
@@ -114,11 +114,14 @@ let writeProject (dir: string) (info: SongInfo) (arrangements: ArrangementSpec l
             tone)
     let rel (p: string) = Path.GetRelativePath(dir, p)
     let arrNode (a: ArrangementSpec) =
-        let name, route =
+        // ArrangementName, RouteMask and ArrangementPriority. A path has a single main arrangement (0): the Combo
+        // goes in the Lead one as its alternative (1), like DLC Builder does with a second one on the same path.
+        let name, route, priority =
             match a.Kind with
-            | ArrangementBuilder.Lead -> 0, 1
-            | ArrangementBuilder.Rhythm -> 2, 2
-            | ArrangementBuilder.Bass -> 3, 4         // ArrangementName.Bass, RouteMask.Bass
+            | ArrangementBuilder.Lead -> 0, 1, 0
+            | ArrangementBuilder.Rhythm -> 2, 2, 0
+            | ArrangementBuilder.Bass -> 3, 4, 0
+            | ArrangementBuilder.Combo -> 1, 1, 1
         JsonNode.Parse(
             JsonSerializer.Serialize(
                 {| Case = "Instrumental"
@@ -126,7 +129,7 @@ let writeProject (dir: string) (info: SongInfo) (arrangements: ArrangementSpec l
                     [| {| XML = rel a.Xml
                           Name = name
                           RouteMask = route
-                          Priority = 0
+                          Priority = priority
                           ScrollSpeed = 1.3
                           BassPicked = a.BassPicked
                           Tuning = a.Tuning

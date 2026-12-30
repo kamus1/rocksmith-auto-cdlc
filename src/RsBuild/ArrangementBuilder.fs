@@ -70,9 +70,32 @@ let chordName (pitches: int list) =
                 |> Seq.tryPick (fun r -> tryRoot r |> Option.map (fun n -> $"{n}/{pcNames[bass]}"))
                 |> Option.defaultValue ""
 
-/// Simple fingering: lowest fret = finger 1 (barre if repeated), the rest by distance.
+/// One finger can hold two strings at the same fret if no string between them has to sound lower.
+let private sameFinger (frets: sbyte[]) (a: int) (b: int) =
+    frets[a] = frets[b] && Seq.forall (fun s -> frets[s] < 0y || frets[s] >= frets[a]) (seq { min a b + 1 .. max a b - 1 })
+
+/// Strings each finger holds in a chord, from the lowest fret up: one string per finger or, when there are more
+/// than four, with barres (the lowest ones first). More than four groups: a hand cannot play it.
+let fingerGroups (frets: sbyte[]) : int list list =
+    let rec barres (doneFrets: int list list) (left: int list list) =
+        match left with
+        | [] -> List.rev doneFrets
+        | _ when doneFrets.Length + left.Length <= 4 -> List.rev doneFrets @ left
+        | (s :: _) :: _ ->
+            let here, higher = left |> List.partition (fun g -> frets[g.Head] = frets[s])
+            let joined =
+                here |> List.fold (fun acc g ->
+                    match acc with
+                    | cur :: rest when sameFinger frets (List.last cur) g.Head -> (cur @ g) :: rest
+                    | _ -> g :: acc) []
+            barres (joined @ doneFrets) higher
+        | _ -> left
+    [ 0 .. frets.Length - 1 ] |> List.filter (fun s -> frets[s] > 0y) |> List.sortBy (fun s -> frets[s], s) |> List.map List.singleton
+    |> barres []
+
+/// Fingering by distance: lowest fret = finger 1 (barre if repeated), the rest by their distance to it.
 /// If two strings share a distance > 0, consecutive fingers are used (power chord 1-3-4).
-let chordFingers (frets: sbyte[]) =
+let private fingersByDistance (frets: sbyte[]) =
     let fingers = Array.create frets.Length -1y
     let fretted = frets |> Array.indexed |> Array.filter (fun (_, f) -> f > 0y)
     if fretted.Length > 0 then
@@ -89,10 +112,32 @@ let chordFingers (frets: sbyte[]) =
             fingers[i] <- sbyte finger
     fingers
 
+/// Fingering of a chord: by distance or, when that asks a finger to hold strings it cannot (an open one between
+/// them, two frets), one finger for each group of fingerGroups.
+let chordFingers (frets: sbyte[]) =
+    let simple = fingersByDistance frets
+    let possible =
+        [ 0 .. frets.Length - 1 ] |> List.filter (fun s -> simple[s] > 0y) |> List.groupBy (fun s -> simple[s])
+        |> List.forall (fun (_, strings) -> strings |> List.pairwise |> List.forall (fun (a, b) -> sameFinger frets a b))
+    let groups = fingerGroups frets
+    if possible || groups.Length > 4 then simple
+    else
+        let fingers = Array.create frets.Length -1y
+        let lowest = frets[groups.Head.Head]
+        groups |> List.indexed |> List.fold (fun previous (i, strings) ->
+            let ideal = int (frets[strings.Head] - lowest) + 1
+            let finger = ideal |> max (previous + 1) |> min (4 - (groups.Length - 1 - i))    // leaves one for each of the rest
+            for s in strings do fingers[s] <- sbyte finger
+            finger) 0
+        |> ignore
+        fingers
+
 type ArrangementKind =
     | Lead
     | Rhythm
     | Bass
+    /// The lead track with another guitar in its rests (Combo.fs)
+    | Combo
 
 /// Where the tab's strings go in Rocksmith (low string first). Guitar: the tab's 6 low strings as they are.
 /// Bass (Rocksmith has 4 strings): the 4 consecutive tab strings closest to E standard; a note on another
@@ -120,28 +165,69 @@ let private stringLayout (staff: Staff) (kind: ArrangementKind) =
         let place (str: int) (fret: int) = if str >= 1 && str <= 6 then Some(str - 1, fret) else None
         place, t
 
-type private Ev =
+/// Strings an arrangement is written for: open-string pitches without the capo (MIDI, low string first; they name
+/// the chords), offsets from E standard and capo. The key shift is already in both.
+type Strings =
+    { Open: int[]
+      Offsets: int16[]
+      Capo: int }
+
+/// Fret where a note sounds: an open string sounds at the capo.
+let soundingFret (capo: int) (fret: int) = if fret = 0 then capo else fret
+
+/// An attacked note of the tab, on a Rocksmith string (0 = low) and fret. Rocksmith counts the frets from the nut
+/// (0 = open string) and the tab from the capo.
+type PlacedNote =
+    { Source: AlphaTab.Model.Note
+      String: int
+      Fret: int
+      /// What the notes tied to it add to its length (ms)
+      TieMs: int
+      /// It does not sound past this time (ms): another note is attacked on its string
+      Until: int
+      /// The note it is hammered on or pulled off from is not in the arrangement: it is picked
+      Picked: bool
+      /// The note it slides to is not in the arrangement, or not on its string: it does not slide
+      Unslid: bool }
+
+/// A beat with notes, at its time in the recording. Notes is empty when all of them are tied to earlier ones:
+/// nothing is attacked, but the track is still sounding.
+type TabEvent =
     { Time: int
       DurMs: int
       DurTicks: float
-      Notes: AlphaTab.Model.Note list
-      Beat: Beat }
+      /// Position in the tab: bar in playback order (0-based) and tick within it
+      Bar: int
+      Tick: float
+      Notes: PlacedNote list
+      /// Some note sounds, attacked or tied (false: they are all on strings Rocksmith does not have)
+      Sounds: bool
+      Beat: Beat
+      /// Nothing of the event may sound past this time (ms)
+      EndLimit: int
+      /// The hand comes from another part: the anchor of the next fretted note is already here
+      NewPart: bool }
 
-let private sustainFor (ev: Ev) (n: AlphaTab.Model.Note) (tieExtra: int) =
+/// EndLimit of an event that nothing cuts (far from the largest integer, so that adding to it is safe).
+let noLimit = Int32.MaxValue / 2
+
+let private sustainFor (ev: TabEvent) (p: PlacedNote) =
+    let n = p.Source
     let hasTech =
         n.SlideOutType <> SlideOutType.None || n.HasBend || n.Vibrato <> VibratoType.None
-    let dur = ev.DurMs + tieExtra
-    if (ev.DurTicks >= 960.0 || hasTech || tieExtra > 0) && not n.IsPalmMute && not n.IsDead then
+    let dur = min (ev.DurMs + p.TieMs) (min ev.EndLimit p.Until - ev.Time)
+    if (ev.DurTicks >= 960.0 || hasTech || p.TieMs > 0) && not n.IsPalmMute && not n.IsDead then
         max 0 (dur - 10)
     else 0
 
-let private makeNote (ev: Ev) (n: AlphaTab.Model.Note) (str: int, fret: int) (tieExtra: int) =
+let private makeNote (capo: int) (ev: TabEvent) (p: PlacedNote) =
+    let n, fret = p.Source, p.Fret
     let rn = Rocksmith2014.XML.Note()
     rn.Time <- ev.Time
-    rn.String <- sbyte str
+    rn.String <- sbyte p.String
     rn.Fret <- sbyte fret
-    let shift = fret - int n.Fret                  // ≠ 0 when the note moved to another string
-    rn.Sustain <- sustainFor ev n tieExtra
+    let shift = soundingFret capo fret - int n.Fret     // ≠ 0 with a capo or when the note moved on the neck
+    rn.Sustain <- sustainFor ev p
     if n.IsPalmMute then rn.IsPalmMute <- true
     if n.IsDead then rn.IsFretHandMute <- true
     if n.Accentuated <> AccentuationType.None then rn.IsAccent <- true
@@ -155,19 +241,32 @@ let private makeNote (ev: Ev) (n: AlphaTab.Model.Note) (str: int, fret: int) (ti
     | _ -> ()
     match n.HammerPullOrigin with
     | null -> ()
+    | _ when p.Picked -> ()
     | o when n.Fret > o.Fret -> rn.IsHammerOn <- true
     | _ -> rn.IsPullOff <- true
     if rn.Sustain > 0 then
         match n.SlideOutType with
+        | SlideOutType.Shift | SlideOutType.Legato when p.Unslid -> ()
         | SlideOutType.Shift | SlideOutType.Legato when n.SlideTarget <> null && n.SlideTarget.Fret <> n.Fret ->
-            rn.SlideTo <- sbyte (max 0 (min 24 (int n.SlideTarget.Fret + shift)))
-        | SlideOutType.OutDown -> rn.SlideUnpitchTo <- sbyte (max 1 (fret - 5))
-        | SlideOutType.OutUp -> rn.SlideUnpitchTo <- sbyte (min 24 (fret + 5))
+            let target = int n.SlideTarget.Fret + shift
+            rn.SlideTo <- sbyte (if target <= capo then 0 else min 24 target)
+        | SlideOutType.OutDown -> rn.SlideUnpitchTo <- sbyte (max (capo + 1) (fret - 5))
+        | SlideOutType.OutUp -> rn.SlideUnpitchTo <- sbyte (min 24 (soundingFret capo fret + 5))
         | _ -> ()
         if n.HasBend then
+            // Over the whole note, also when it is cut: then it stays at the bend it has at that point
+            let whole = max rn.Sustain (ev.DurMs + p.TieMs - 10)
+            let points = n.BendPoints |> Seq.map (fun bp -> int (bp.Offset / 60.0 * float whole), bp.Value / 4.0) |> List.ofSeq
+            let kept, cut = points |> List.partition (fun (t, _) -> t <= rn.Sustain)
+            let atCut =
+                match List.tryLast kept, cut with
+                | Some(t0, v0), (t1, v1) :: _ -> [ rn.Sustain, v0 + (v1 - v0) * float (rn.Sustain - t0) / float (t1 - t0) ]
+                // Cut before the first point: it is already at that bend
+                | None, (_, v) :: _ -> [ 0, v ]
+                | _ -> []
             let bends =
-                n.BendPoints
-                |> Seq.map (fun bp -> BendValue(ev.Time + int (bp.Offset / 60.0 * float rn.Sustain), float32 (bp.Value / 4.0)))
+                kept @ atCut
+                |> Seq.map (fun (t, v) -> BendValue(ev.Time + t, float32 v))
                 |> Seq.distinctBy (fun b -> b.Time)
                 |> ResizeArray
             rn.BendValues <- bends
@@ -179,32 +278,42 @@ type BuildResult =
     { Arrangement: InstrumentalArrangement
       Warnings: string list }
 
-/// Builds the arrangement from a tab track and the time of each bar.
-/// barEnds[k] is the actual end of bar k: equal to barTimes[k + 1] unless a gap follows (audio
-/// not in the tab), which is left without notes and with beats at the same tempo.
+/// A tab track as the arrangement will play it.
+type TrackEvents =
+    { Strings: Strings
+      Events: TabEvent list
+      Warnings: string list }
+
+/// Reads a tab track: its beats with notes in playback order, at their time in the recording.
+/// barEnds[k] is the actual end of bar k: equal to barTimes[k + 1] unless a gap follows (audio not in the tab).
 /// keyShift: semitones the recording sounds above the tab (a tab written for another tuning). The
 /// tuning moves by it and the frets stay, so the arrangement sounds like the recording.
-let build (score: Score) (trackIndex: int) (kind: ArrangementKind) (order: int list) (barTimes: BarTimes) (barEnds: float[])
-          (songLengthMs: int) (keyShift: int) : BuildResult =
+let readTrack (score: Score) (trackIndex: int) (kind: ArrangementKind) (order: int list) (barTimes: BarTimes) (barEnds: float[])
+              (keyShift: int) : TrackEvents =
     let staff = score.Tracks[trackIndex].Staves[0]
     let warnings = ResizeArray<string>()
     match kind, staff.StringTuning.Tunings.Count with
-    | Bass, 4 | (Lead | Rhythm), 6 -> ()
+    | Bass, 4 | (Lead | Rhythm | Combo), 6 -> ()
     | Bass, n when n > 4 -> warnings.Add $"{n}-string bass: notes on the extra strings move to the nearest of the 4 kept ones."
     | Bass, n -> warnings.Add $"The track has {n} strings; a Rocksmith bass has 4."
     | _, 4 -> warnings.Add "4-string track (bass): played on the guitar's 4 low strings, one octave up."
     | _, n -> warnings.Add $"The track has {n} strings; only 6 are used."
     let place, openPitches = stringLayout staff kind
     let openPitches = openPitches |> Array.map (fun p -> p + keyShift)
-    let placed (n: AlphaTab.Model.Note) = place (int n.String) (int n.Fret)
+    let capo = int staff.Capo
+    let placed (n: AlphaTab.Model.Note) =
+        // Dead notes of old tabs have no fret (-1): on the open string
+        place (int n.String) (int n.Fret) |> Option.map (fun (s, f) -> s, (if f > 0 then f + capo else 0))
+        |> Option.filter (fun (_, f) -> capo = 0 || f <= 24)
     let mutable dropped = 0
+    let mutable tooHigh = 0
 
     let timeAt (k: int) (tick: float) (barTicks: float) =
         let a, b = barTimes[k], barEnds[k]
         int (Math.Round(a + (b - a) * (tick / barTicks)))
 
-    // 1. Events (beats with notes) in playback order
-    let events = ResizeArray<Ev>()
+    // 1. Beats with notes in playback order, with the notes that fit on the strings (tied ones included)
+    let beats = ResizeArray<TabEvent * AlphaTab.Model.Note list>()
     order |> List.iteri (fun k mbIndex ->
         let mb = score.MasterBars[mbIndex]
         let barTicks = mb.CalculateDuration(false)
@@ -213,80 +322,117 @@ let build (score: Score) (trackIndex: int) (kind: ArrangementKind) (order: int l
             if not beat.IsEmpty && beat.Notes.Count > 0 && beat.GraceType = GraceType.None then
                 let t0 = timeAt k beat.PlaybackStart barTicks
                 let t1 = timeAt k (min barTicks (beat.PlaybackStart + beat.PlaybackDuration)) barTicks
-                events.Add
+                let notes =
+                    beat.Notes
+                    |> Seq.filter (fun n ->
+                        let ok = (placed n).IsSome
+                        if not ok && not n.IsTieDestination then
+                            if capo > 0 && int n.Fret + capo > 24 then tooHigh <- tooHigh + 1
+                            elif kind = Bass then dropped <- dropped + 1
+                        ok)
+                    |> Seq.toList
+                beats.Add(
                     { Time = t0
                       DurMs = t1 - t0
                       DurTicks = beat.PlaybackDuration
-                      Notes =
-                        beat.Notes
-                        |> Seq.filter (fun n ->
-                            let ok = (placed n).IsSome
-                            if not ok && kind = Bass && not n.IsTieDestination then dropped <- dropped + 1
-                            ok)
-                        |> Seq.toList
-                      Beat = beat })
+                      Bar = k
+                      Tick = beat.PlaybackStart
+                      Notes = []
+                      Sounds = not notes.IsEmpty
+                      Beat = beat
+                      EndLimit = noLimit
+                      NewPart = false }, notes))
     if dropped > 0 then
         warnings.Add $"{dropped} bass notes left out: they are below the lowest kept string."
 
+    if tooHigh > 0 then
+        warnings.Add $"{tooHigh} notes left out: with the capo they are above fret 24."
+
     // 2. Ties: the tied note is not played, it extends the sustain of the origin note
-    let tieExtra = Dictionary<int * int, int>()   // (event index, string) -> extra ms
-    let lastOnString = Dictionary<int, int>()     // string -> index of the last event that played it
-    for i in 0 .. events.Count - 1 do
-        for n in events[i].Notes do
+    let tieExtra = Dictionary<int * int, int>()   // (beat index, string) -> extra ms
+    let lastOnString = Dictionary<int, int>()     // string -> index of the last beat that played it
+    for i in 0 .. beats.Count - 1 do
+        let ev, notes = beats[i]
+        for n in notes do
             let s = fst (placed n).Value
             if n.IsTieDestination then
                 match lastOnString.TryGetValue s with
                 | true, j ->
                     let key = (j, s)
-                    tieExtra[key] <- (match tieExtra.TryGetValue key with | true, v -> v | _ -> 0) + events[i].DurMs
+                    tieExtra[key] <- (match tieExtra.TryGetValue key with | true, v -> v | _ -> 0) + ev.DurMs
                 | _ -> ()
             else
                 lastOnString[s] <- i
+    let events =
+        [ for i in 0 .. beats.Count - 1 do
+              let ev, notes = beats[i]
+              { ev with
+                  Notes =
+                    notes
+                    |> List.filter (fun n -> not n.IsTieDestination)
+                    |> List.map (fun n ->
+                        let s, f = (placed n).Value
+                        { Source = n; String = s; Fret = f
+                          TieMs = (match tieExtra.TryGetValue((i, s)) with | true, v -> v | _ -> 0)
+                          Until = noLimit
+                          Picked = false
+                          Unslid = false })
+                    // Two notes moved onto the same string: keep the first
+                    |> List.distinctBy (fun p -> p.String) } ]
+    let offsets =
+        match kind with
+        | Bass -> Array.init 6 (fun i -> if i < 4 && i < openPitches.Length then int16 (openPitches[i] - bassStandardMidi[i]) else 0s)
+        | _ -> tuningOffsets staff |> Array.map (fun o -> o + int16 keyShift)
+    { Strings = { Open = openPitches; Offsets = offsets; Capo = capo }
+      Events = events
+      Warnings = List.ofSeq warnings }
 
-    // 3. Notes, chords and handshapes
+/// Writes the arrangement that plays the given events (in time order) on the given strings.
+/// The stretches of audio that are not in the tab (barEnds[k] before barTimes[k + 1]) are left without notes and
+/// with beats at the same tempo.
+let assemble (score: Score) (kind: ArrangementKind) (order: int list) (barTimes: BarTimes) (barEnds: float[])
+             (songLengthMs: int) (track: TrackEvents) : BuildResult =
+    let events, openPitches, capo = track.Events, track.Strings.Open, track.Strings.Capo
+    let warnings = ResizeArray<string>(track.Warnings)
+
+    // 1. Notes, chords and handshapes
     let arr = InstrumentalArrangement()
     let level = Level(0y)
     let templates = Dictionary<string, int16>()
-    for i in 0 .. events.Count - 1 do
-        let ev = events[i]
-        let played = ev.Notes |> List.filter (fun n -> not n.IsTieDestination)
-        let extra (n: AlphaTab.Model.Note) = match tieExtra.TryGetValue((i, fst (placed n).Value)) with | true, v -> v | _ -> 0
-        // Two notes moved onto the same string: keep the first
-        let played = played |> List.distinctBy (fun n -> fst (placed n).Value)
-        match played with
+    for ev in events do
+        match ev.Notes with
         | [] -> ()
-        | [ n ] -> level.Notes.Add(makeNote ev n (placed n).Value (extra n))
+        | [ p ] -> level.Notes.Add(makeNote capo ev p)
         | many ->
             let frets = Array.create 6 -1y
-            for n in many do
-                let s, f = (placed n).Value
-                frets[s] <- sbyte f
-            let key = String.Join(",", frets)
+            for p in many do frets[p.String] <- sbyte p.Fret
+            let name =
+                many |> List.filter (fun p -> p.Source.Fret >= 0.0 && p.String < openPitches.Length)
+                |> List.sortBy (fun p -> p.String)
+                |> List.map (fun p -> openPitches[p.String] + soundingFret capo p.Fret)
+                |> chordName
+            let key = String.Join(",", frets) + " " + name
             let id =
                 match templates.TryGetValue key with
                 | true, id -> id
                 | _ ->
                     let id = int16 arr.ChordTemplates.Count
-                    let pitches =
-                        frets |> Array.indexed |> Array.choose (fun (i, f) ->
-                            if f >= 0y && i < openPitches.Length then Some(openPitches[i] + int f) else None)
-                        |> List.ofArray
-                    let name = chordName pitches
                     arr.ChordTemplates.Add(ChordTemplate(name, name, chordFingers frets, frets))
                     templates[key] <- id
                     id
             let chord = Chord()
             chord.Time <- ev.Time
             chord.ChordId <- id
-            chord.ChordNotes <- many |> List.map (fun n -> makeNote ev n (placed n).Value (extra n)) |> ResizeArray
-            if many |> List.forall (fun n -> n.IsPalmMute) then chord.IsPalmMute <- true
-            if many |> List.forall (fun n -> n.IsDead) then chord.IsFretHandMute <- true
-            if many |> List.exists (fun n -> n.Accentuated <> AccentuationType.None) then chord.IsAccent <- true
+            chord.ChordNotes <- many |> List.map (makeNote capo ev) |> ResizeArray
+            if many |> List.forall (fun p -> p.Source.IsPalmMute) then chord.IsPalmMute <- true
+            if many |> List.forall (fun p -> p.Source.IsDead) then chord.IsFretHandMute <- true
+            if many |> List.exists (fun p -> p.Source.Accentuated <> AccentuationType.None) then chord.IsAccent <- true
             level.Chords.Add chord
             let sustain = chord.ChordNotes |> Seq.map (fun n -> n.Sustain) |> Seq.max
-            level.HandShapes.Add(HandShape(id, ev.Time, ev.Time + max sustain (max 50 (ev.DurMs - 10))))
+            let ending = min (ev.EndLimit - 10) (ev.Time + max sustain (max 50 (ev.DurMs - 10)))
+            level.HandShapes.Add(HandShape(id, ev.Time, max (ev.Time + 1) ending))
 
-    // 4. Anchors: a 4-fret window that moves when a note falls outside it
+    // 2. Anchors: a 4-fret window that moves when a note falls outside it
     let fretted =
         Seq.append
             (level.Notes |> Seq.map (fun n -> n.Time, int n.Fret, int n.Fret))
@@ -299,18 +445,22 @@ let build (score: Score) (trackIndex: int) (kind: ArrangementKind) (order: int l
     let lastFret = 24
     let mutable anchor = 0
     let mutable anchorWidth = 4
+    let newParts = events |> List.filter (fun ev -> ev.NewPart) |> List.map (fun ev -> ev.Time) |> Set.ofList
+    let mutable arrival = None
     for (t, lo, hi) in fretted do
+        if newParts.Contains t then arrival <- Some t
         if lo > 0 then
             let width = min 6 (max 4 (hi - lo + 1))
             if anchor = 0 || lo < anchor || hi > anchor + anchorWidth - 1 then
                 anchor <- max 1 (min lo (lastFret - width + 1))
                 anchorWidth <- width
-                level.Anchors.Add(Anchor(sbyte anchor, t, sbyte width))
+                level.Anchors.Add(Anchor(sbyte anchor, defaultArg arrival t, sbyte width))
+            arrival <- None
     if level.Anchors.Count = 0 || (level.Anchors[0].Time > 0 && fretted |> Seq.exists (fun (t, _, _) -> t < level.Anchors[0].Time)) then
         let first = fretted |> Seq.tryHead |> Option.map (fun (t, _, _) -> t) |> Option.defaultValue 0
-        level.Anchors.Insert(0, Anchor(1y, first, 4y))
+        level.Anchors.Insert(0, Anchor(sbyte (capo + 1), first, 4y))
 
-    // 5. Beats (Ebeats): the bar's numerator spread evenly.
+    // 3. Beats (Ebeats): the bar's numerator spread evenly.
     //    Before the first bar, count-in bars are filled backwards down to t = 0.
     let beatTimes = ResizeArray<float * bool>()   // (time, is downbeat)
     let firstNum = int score.MasterBars[List.head order].TimeSignatureNumerator
@@ -342,25 +492,22 @@ let build (score: Score) (trackIndex: int) (kind: ArrangementKind) (order: int l
     if countIn.Count < firstNum then
         warnings.Add $"Less than one bar of count-in ({barTimes[0] / 1000.0:F2} s before the first bar); add silence at the start of the audio."
 
-    // 6. Metadata
+    // 4. Metadata
     arr.Levels.Add level
     let md = arr.MetaData
-    md.Arrangement <- (match kind with Lead -> "Lead" | Rhythm -> "Rhythm" | Bass -> "Bass")
+    md.Arrangement <- string kind
     md.Title <- score.Title
     md.ArtistName <- score.Artist
     md.AlbumName <- score.Album
     md.SongLength <- songLengthMs
-    md.Capo <- sbyte staff.Capo
-    let offs =
-        match kind with
-        | Bass -> Array.init 6 (fun i -> if i < 4 && i < openPitches.Length then int16 (openPitches[i] - bassStandardMidi[i]) else 0s)
-        | _ -> tuningOffsets staff |> Array.map (fun o -> o + int16 keyShift)
+    md.Capo <- sbyte capo
+    let offs = track.Strings.Offsets
     md.Tuning.SetTuning(offs[0], offs[1], offs[2], offs[3], offs[4], offs[5])
     let barsMs = barTimes[barTimes.Length - 1] - barTimes[0]
     let beats = order |> List.sumBy (fun i -> float score.MasterBars[i].TimeSignatureNumerator)
     md.AverageTempo <- float32 (beats / (barsMs / 60000.0))
     match kind with
-    | Lead -> md.ArrangementProperties.PathLead <- true
+    | Lead | Combo -> md.ArrangementProperties.PathLead <- true
     | Rhythm -> md.ArrangementProperties.PathRhythm <- true
     | Bass ->
         md.ArrangementProperties.PathBass <- true
@@ -371,3 +518,9 @@ let build (score: Score) (trackIndex: int) (kind: ArrangementKind) (order: int l
     md.ArrangementProperties.StandardTuning <- (offs |> Array.forall ((=) 0s))
 
     { Arrangement = arr; Warnings = List.ofSeq warnings }
+
+/// Builds the arrangement of a tab track from the time of each bar (see readTrack and assemble).
+let build (score: Score) (trackIndex: int) (kind: ArrangementKind) (order: int list) (barTimes: BarTimes) (barEnds: float[])
+          (songLengthMs: int) (keyShift: int) : BuildResult =
+    readTrack score trackIndex kind order barTimes barEnds keyShift
+    |> assemble score kind order barTimes barEnds songLengthMs
