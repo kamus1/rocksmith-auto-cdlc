@@ -1,0 +1,8 @@
+# For Cloudflare Pages: these files carry their version or a hash in the name, so the browser can keep them. Every song
+# starts the tools again, and without this it would ask for each of the 200 files again.
+/rsbuild/*.wasm
+  Cache-Control: public, max-age=31536000, immutable
+/rsbuild/*.dat
+  Cache-Control: public, max-age=31536000, immutable
+/pyodide/*.whl
+  Cache-Control: public, max-age=31536000, immutable
