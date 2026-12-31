@@ -12,6 +12,10 @@
 
 <img src="docs/img/demo.gif" alt="Choosing a tab and an audio file, checking the tracks, generating the song and seeing it in My songs" width="900">
 
+*It picks the tracks for Lead, Rhythm and Bass. You can change them:*
+
+<img src="docs/img/tracks.png" alt="The tracks of a Master of Puppets tab, with the ones chosen for Lead, Rhythm and Bass" width="900">
+
 </div>
 
 ## What it does
@@ -27,7 +31,7 @@ You need Rocksmith 2014 Remastered with CDLC enabled, the song's audio, and a Gu
 
 Nothing to install. Use a recent Chrome, Edge or Firefox.
 
-1. Open **[the page](https://rocksmith-auto-cdlc.kamus.workers.dev)**.
+1. Open **[rocksmith-auto-cdlc.kamus.workers.dev](https://rocksmith-auto-cdlc.kamus.workers.dev)**
 2. Choose the tab and the audio, and press **Generate**. It takes a few minutes.
 3. Download the song and move it to the game's `dlc` folder.
 

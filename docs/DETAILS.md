@@ -14,10 +14,6 @@ It opens at http://127.0.0.1:8000 and runs only on your computer.
 
 **1. Choose the tab and the audio.** The tracks for Lead, Rhythm and Bass are picked for you. Change them if you want.
 
-<div align="center">
-<img src="img/tracks.png" alt="The tracks of a Master of Puppets tab, with the ones chosen for Lead, Rhythm and Bass" width="850">
-</div>
-
 **2. Press Generate.** The sync takes most of the time. On my PC, a 4-minute song took a minute and a half and an 8-minute one took under four minutes.
 
 **3. Read the report.** It says which tracks and tones were used and which bars may be off.
